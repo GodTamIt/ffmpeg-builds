@@ -11,6 +11,7 @@ ffbuild_depends() {
     echo xz
     echo fonts
     echo lcms2
+    echo opencl
     echo vulkan
     echo amf
     echo dav1d

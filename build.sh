@@ -50,6 +50,16 @@ esac
     --extra-ldflags="$FF_LDFLAGS" --extra-ldexeflags="$FF_LDEXEFLAGS $rpath" \
     --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM" \
     --disable-ffplay --disable-doc >/dev/null
+# Without Intel's VAAPI sharing extension, tonemap_opencl can't take VAAPI surfaces
+# without a copy, and configure leaves it out quietly when a header is missing.
+case "$FFBUILD_TOOLCHAIN" in
+    *linux*)
+        grep -q '^#define HAVE_OPENCL_VAAPI_INTEL_MEDIA 1' config.h || {
+            echo "configure found no VAAPI-OpenCL interop" >&2
+            exit 1
+        }
+        ;;
+esac
 make -j"$(nproc)" >/dev/null
 make install >/dev/null
 

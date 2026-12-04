@@ -25,7 +25,7 @@ and fewer libraries means fewer security updates to chase:
 | Decoding | dav1d, plus FFmpeg's own decoders |
 | Scaling, tone-mapping | zimg (`zscale`), libplacebo on Vulkan, lcms2 |
 | Text and subtitles | libass, FreeType, HarfBuzz, fontconfig, FriBidi (`drawtext`, `subtitles`) |
-| Hardware | NVENC/NVDEC and CUDA filters, VAAPI, Intel QSV (oneVPL), AMD AMF, Media Foundation on Windows, VideoToolbox on macOS |
+| Hardware | NVENC/NVDEC and CUDA filters, VAAPI, Intel QSV (oneVPL), AMD AMF, OpenCL filters (on Linux mapping VAAPI surfaces without a copy), Media Foundation on Windows, VideoToolbox on macOS |
 | Network | TLS through OpenSSL (Schannel on Windows, Secure Transport on macOS), HLS, DASH (libxml2), RTMP(S) |
 
 `ffmpeg.toml`'s `[required]` lists, and each target's own, are the contract: CI fails
@@ -36,7 +36,9 @@ there. Add what you rely on.
 Video Codec SDK 12.1 headers, the oldest with split-frame encoding. Raising them raises
 that floor, so they only move by hand. What the host provides at run time, when it's
 there: the Nvidia driver, `libva` and a VAAPI driver, Intel's oneVPL runtime, AMD's
-AMF runtime, and a Vulkan loader and driver.
+AMF runtime, a Vulkan loader and driver, and an OpenCL driver (such as Intel's compute
+runtime). The OpenCL loader is built in and reads drivers from `/etc/OpenCL/vendors`,
+or the directory `OCL_ICD_VENDORS` names.
 
 ## Using a release
 
