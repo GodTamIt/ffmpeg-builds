@@ -8,12 +8,13 @@
 set -euo pipefail
 
 image=$1 commit=$2 sdk=$3 out=$4
+version=$(python3 "$(dirname "$0")/scripts/ffb.py" field version)
 mkdir -p "$out"
 
 engine=${FFBUILD_ENGINE:-$(command -v podman || command -v docker)}
 
 "$engine" run --rm -i \
-    -e FFMPEG_COMMIT="$commit" -e NVENC_SDK="$sdk" \
+    -e FFMPEG_COMMIT="$commit" -e FFMPEG_VERSION="$version" -e NVENC_SDK="$sdk" \
     -v "$(realpath "$out")":/out \
     "$image" bash -s <<'BUILD'
 set -euo pipefail
@@ -34,6 +35,9 @@ git init --quiet ffmpeg
 cd ffmpeg
 git fetch --quiet --depth=1 https://github.com/FFmpeg/FFmpeg.git "$FFMPEG_COMMIT"
 git checkout --quiet FETCH_HEAD
+# What `ffmpeg -version` says, as in FFmpeg's release tarballs, rather than the
+# commit a shallow clone's describe falls back to.
+echo "$FFMPEG_VERSION" >VERSION
 
 # Escaped once for make, once for the shell make runs, so the linker sees $ORIGIN.
 rpath=''

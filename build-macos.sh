@@ -162,6 +162,8 @@ if [ ! -d ffmpeg/.git ]; then
     git -C ffmpeg checkout --quiet FETCH_HEAD
 fi
 cd ffmpeg
+# What `ffmpeg -version` says, as in FFmpeg's release tarballs.
+python3 "$here/scripts/ffb.py" field version >VERSION
 
 if [ "$(uname)" = Darwin ]; then
     platform=(--enable-videotoolbox --enable-audiotoolbox --install-name-dir=@rpath
