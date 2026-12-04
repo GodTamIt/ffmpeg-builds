@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/libass/libass.git"
-SCRIPT_COMMIT="f61db567e6593df3470e91594bcd4ad2d0473aff"
+SCRIPT_COMMIT="4a05d8127f525943ebf45fdc6497c9e665947f0d"
 
 ffbuild_depends() {
     echo base

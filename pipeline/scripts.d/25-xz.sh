@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/tukaani-project/xz.git"
-SCRIPT_COMMIT="299eb5c3f597f107fd6019bf156885ac8bfaa5ea"
+SCRIPT_COMMIT="4ff438ec456af147cd881dc2e168c7d555ef5b51"
 
 ffbuild_depends() {
     echo base

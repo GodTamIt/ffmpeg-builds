@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://chromium.googlesource.com/webm/libvpx"
-SCRIPT_COMMIT="900b2a52b69e9d4ab72eb855c365da1100c50eb1"
+SCRIPT_COMMIT="6df3ec34557879fff673706f4a1d9fbd0f3a6f0e"
 
 ffbuild_enabled() {
     [[ $TARGET == winarm64 ]] && return -1

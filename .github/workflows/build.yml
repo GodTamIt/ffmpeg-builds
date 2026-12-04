@@ -1,0 +1,146 @@
+# SPDX-License-Identifier: MIT
+#
+# Builds every target and tests each on its own platform, leaving one archive per
+# target as an artifact (ffmpeg-<target>). Pull requests run it as a check; the
+# release and update workflows call it, then publish what it built.
+
+name: build
+
+on:
+  pull_request:
+    paths:
+      - ffmpeg.toml
+      - build*.sh
+      - pipeline/**
+      - scripts/**
+      - .github/workflows/build.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        type: string
+        required: true
+      tag:
+        description: The release the build will be, which SOURCE.txt names
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REF: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+  # What SOURCE.txt points at: the release tag once there is one, else the commit.
+  TAG: ${{ inputs.tag || github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, pipeline: linux64, os: ubuntu-latest }
+          - { target: linux-arm64, pipeline: linuxarm64, os: ubuntu-latest }
+          - { target: windows-x86_64, pipeline: win64, os: ubuntu-latest }
+          - { target: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    # A cold dependency image is most of this; GitHub stops a job at six hours.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TARGET: ${{ matrix.target }}
+      # Forks can read the layer cache but not write it.
+      FFBUILD_PUSH: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - if: runner.os == 'Linux'
+        uses: docker/setup-buildx-action@v4
+      - if: runner.os == 'Linux'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Restore source downloads
+        if: runner.os == 'Linux'
+        uses: actions/cache@v4
+        with:
+          path: pipeline/.cache/downloads
+          key: downloads-${{ hashFiles('pipeline/scripts.d/**') }}
+          restore-keys: downloads-
+      - name: Build
+        if: runner.os == 'Linux'
+        run: |
+          export FFBUILD_REGISTRY="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image=$(./build-images.sh "${{ matrix.pipeline }}" | tail -1)
+          FFBUILD_ENGINE=docker ./build.sh "$image" "$(python3 scripts/ffb.py field commit)" \
+            "$(python3 scripts/ffb.py field nvenc_sdk)" "$RUNNER_TEMP/ffmpeg"
+      - name: Build
+        if: runner.os == 'macOS'
+        run: |
+          brew install --quiet nasm cmake meson ninja pkg-config autoconf automake libtool subversion zstd
+          export MACOSX_DEPLOYMENT_TARGET=12.0
+          ./build-macos.sh "$(python3 scripts/ffb.py field commit)" "$RUNNER_TEMP/ffmpeg"
+      - run: python3 scripts/ffb.py source "$RUNNER_TEMP/ffmpeg" "$TAG"
+      - run: scripts/package.sh "$TARGET" "$TAG" "$RUNNER_TEMP/ffmpeg" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x86_64, os: ubuntu-24.04, python: python3 }
+          - { target: linux-arm64, os: ubuntu-24.04-arm, python: python3 }
+          - { target: windows-x86_64, os: windows-latest, python: python }
+          - { target: macos-arm64, os: macos-15, python: python3, hardware: h264_videotoolbox hevc_videotoolbox }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: ffmpeg-${{ matrix.target }}
+          path: dist
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: Expand-Archive -Path (Get-Item dist/*.zip) -DestinationPath dist
+      - if: runner.os != 'Windows'
+        run: tar --use-compress-program=zstd -xf dist/*.tar.zst -C dist
+      # Nothing from the build machine: only the OS's own libraries.
+      - if: runner.os == 'macOS'
+        run: |
+          status=0
+          while IFS= read -r file; do
+            otool -L "$file" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/|@rpath/|@loader_path/|@executable_path/)' && status=1
+          done < <(find dist/ffmpeg -type f \( -perm -u+x -o -name '*.dylib' \))
+          exit "$status"
+      - run: ${{ matrix.python }} scripts/ffb.py verify "$TARGET" dist/ffmpeg
+      - run: scripts/smoke.sh dist/ffmpeg/bin/ffmpeg ${{ matrix.hardware }}

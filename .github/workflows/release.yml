@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT
+#
+# Publishes a release whenever main's build inputs have none: a push that changes
+# ffmpeg.toml, the pipeline or the build scripts (`scripts/ffb.py inputs`), or a
+# reviewed update merged from update.yml. A push that changes none of them, such
+# as to the feature lists or docs, finds its release already there and stops.
+
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      state: ${{ steps.plan.outputs.state }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ffb.py check-version
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ffb.py plan
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.state == 'none'
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ github.sha }}
+      tag: ${{ needs.plan.outputs.tag }}
+
+  publish:
+    needs: [plan, build]
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      ref: ${{ github.sha }}
+      tag: ${{ needs.plan.outputs.tag }}

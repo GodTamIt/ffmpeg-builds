@@ -1,0 +1,181 @@
+# Components kept on their newest release, checked daily by .github/workflows/update.yml.
+#
+#   tags     a regex every release tag of the component matches in full; its first
+#            group is the version. Pinning the major version here is what keeps an
+#            update compatible: a new major is a manual change to this file.
+#   scripts  the pipeline/scripts.d files that pin it (ffmpeg pins in ffmpeg.toml)
+#   mode     "auto": a passing build of every target lands on main and is released.
+#            "review": a passing build opens a pull request for a person to approve,
+#            for what can break against the host's drivers or system libraries.
+#
+# Tracked pins always sit on a release: one that isn't moves to the newest. What isn't
+# listed is pinned by hand: the NVENC headers (they set the oldest Nvidia driver that
+# can encode), x264 (no releases), LAME (SVN), and the Vulkan shim loader.
+
+# --- FFmpeg and codecs --------------------------------------------------------
+
+[ffmpeg]
+tags = 'n(9\.0(?:\.\d+)?)'
+mode = "auto"
+
+[svtav1]
+scripts = ["50-svtav1.sh"]
+tags = 'v(4\.\d+\.\d+)'
+mode = "auto"
+
+[dav1d]
+scripts = ["50-dav1d.sh"]
+tags = '(1\.\d+\.\d+)'
+mode = "auto"
+
+[x265]
+scripts = ["50-x265.sh"]
+tags = '(4\.\d+(?:\.\d+)?)'
+mode = "auto"
+
+[libvpx]
+scripts = ["50-libvpx.sh"]
+tags = 'v(1\.\d+\.\d+)'
+mode = "auto"
+
+[libopus]
+scripts = ["50-libopus.sh"]
+tags = 'v(1\.\d+(?:\.\d+)?)'
+mode = "auto"
+
+# --- Filters and subtitles ----------------------------------------------------
+
+[libplacebo]
+scripts = ["50-libplacebo.sh"]
+tags = 'v(7\.\d+\.\d+)'
+mode = "auto"
+
+[zimg]
+scripts = ["50-zimg.sh"]
+tags = 'release-(3\.\d+\.\d+)'
+mode = "auto"
+
+[libass]
+scripts = ["50-libass.sh"]
+tags = '(0\.17\.\d+)'
+mode = "auto"
+
+[freetype]
+scripts = ["45-fonts/25-freetype.sh", "45-fonts/50-freetype.sh"]
+tags = 'VER-(2-\d+-\d+)'
+mode = "auto"
+
+[harfbuzz]
+scripts = ["45-fonts/45-harfbuzz.sh"]
+tags = '(15\.\d+\.\d+)'
+mode = "auto"
+
+[fontconfig]
+scripts = ["45-fonts/35-fontconfig.sh"]
+tags = '(2\.\d+\.\d+)'
+mode = "auto"
+
+[fribidi]
+scripts = ["25-fribidi.sh"]
+tags = 'v(1\.\d+\.\d+)'
+mode = "auto"
+
+[libunibreak]
+scripts = ["45-libunibreak.sh"]
+tags = 'libunibreak_(8_\d+(?:_\d+)?)'
+mode = "auto"
+
+[lcms2]
+scripts = ["45-lcms2.sh"]
+tags = 'lcms(2\.\d+(?:\.\d+)?)'
+mode = "auto"
+
+[xxhash]
+scripts = ["45-xxhash.sh"]
+tags = 'v(0\.8\.\d+)'
+mode = "auto"
+
+# --- Base libraries -----------------------------------------------------------
+
+[openssl]
+scripts = ["25-openssl.sh"]
+tags = 'openssl-(3\.\d+\.\d+)'
+mode = "auto"
+
+[libxml2]
+scripts = ["25-libxml2.sh"]
+tags = 'v(2\.\d+\.\d+)'
+mode = "auto"
+
+[zlib]
+scripts = ["20-zlib.sh"]
+tags = 'v(1\.3(?:\.\d+)*)'
+mode = "auto"
+
+[xz]
+scripts = ["25-xz.sh"]
+tags = 'v(5\.\d+\.\d+)'
+mode = "auto"
+
+[libiconv]
+scripts = ["20-libiconv.sh"]
+tags = 'v(1\.\d+(?:\.\d+)?)'
+mode = "auto"
+
+# --- Against the host's drivers and system libraries: reviewed ----------------
+
+# Loaded from the host at runtime: newer headers can call what an older libva lacks.
+[libva]
+scripts = ["50-vaapi/50-libva.sh"]
+tags = '(2\.\d+\.\d+)'
+mode = "review"
+
+[libdrm]
+scripts = ["50-vaapi/40-libdrm.sh"]
+tags = 'libdrm-(2\.4\.\d+)'
+mode = "review"
+
+[libpciaccess]
+scripts = ["50-vaapi/30-libpciaccess.sh"]
+tags = 'libpciaccess-(0\.\d+(?:\.\d+)?)'
+mode = "review"
+
+# Its headers against AMD's driver-shipped runtime.
+[amf]
+scripts = ["50-amf.sh"]
+tags = 'v(1\.\d+\.\d+)'
+mode = "review"
+
+# The dispatcher against Intel's runtime.
+[onevpl]
+scripts = ["50-onevpl.sh"]
+tags = 'v(2\.\d+\.\d+)'
+mode = "review"
+
+# Vulkan headers against the host's loader and driver, with the shader toolchain
+# libplacebo compiles against them.
+[vulkan-headers]
+scripts = ["47-vulkan/40-vulkan-headers.sh"]
+tags = 'v(1\.4\.\d+)'
+mode = "review"
+
+[shaderc]
+scripts = ["47-vulkan/50-shaderc.sh"]
+tags = 'v(\d{4}\.\d+)'
+mode = "review"
+
+[spirv-cross]
+scripts = ["47-vulkan/55-spirv-cross.sh"]
+tags = 'vulkan-sdk-(1\.4\.\d+\.\d+)'
+mode = "review"
+
+[spirv-headers]
+scripts = ["47-vulkan/60-spirv-headers.sh"]
+tags = 'vulkan-sdk-(1\.4\.\d+\.\d+)'
+mode = "review"
+
+# The Windows toolchain's runtime and headers.
+[mingw]
+scripts = ["10-mingw.sh"]
+tags = 'v(14\.\d+\.\d+)'
+mode = "review"

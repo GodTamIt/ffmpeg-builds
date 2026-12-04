@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: MIT
+#
+# Keeps the components updates.toml tracks on their newest release, one at a time.
+# Each run takes the first that's behind, pins it on an update/<name>-<version>
+# branch, and builds and tests every target there. Then, by its mode:
+#
+#   auto    main takes the commit and it's published, unless main moved meanwhile,
+#           in which case the branch goes and the next run starts again
+#   review  a pull request waits for a person; merging it publishes (release.yml)
+#
+# A failing build keeps its branch, so that version isn't tried again, and opens an
+# issue. Delete the branch to retry it.
+
+name: update
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      name:
+        description: Only this component (a key in updates.toml)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      name: ${{ steps.pick.outputs.name }}
+      mode: ${{ steps.pick.outputs.mode }}
+      from: ${{ steps.pick.outputs.from }}
+      to: ${{ steps.pick.outputs.to }}
+      branch: ${{ steps.pick.outputs.branch }}
+      base: ${{ steps.pick.outputs.base }}
+      sha: ${{ steps.pick.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - id: pick
+        env:
+          NAME: ${{ inputs.name }}
+        run: |
+          # shellcheck disable=SC2086
+          python3 scripts/ffb.py updates $NAME >"$RUNNER_TEMP/updates.json"
+          tried=$(git ls-remote --heads origin 'update/*' | sed 's|.*refs/heads/||')
+          update=$(jq -c --arg tried "$tried" \
+            'first(.[] | select(("update/\(.name)-\(.to)") as $b | ($tried | split("\n") | index($b)) | not)) // empty' \
+            "$RUNNER_TEMP/updates.json")
+          if [ -z "$update" ]; then
+            echo "nothing to update" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          name=$(jq -r .name <<<"$update")
+          from=$(jq -r .from <<<"$update")
+          to=$(jq -r .to <<<"$update")
+          branch="update/$name-$to"
+          base=$(git rev-parse HEAD)
+          python3 scripts/ffb.py apply "$name"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "$name: $to" -m "From ${from:0:40}, by update.yml."
+          git push -q origin "HEAD:refs/heads/$branch"
+          {
+            echo "name=$name"
+            echo "mode=$(jq -r .mode <<<"$update")"
+            echo "from=$from"
+            echo "to=$to"
+            echo "branch=$branch"
+            echo "base=$base"
+            echo "sha=$(git rev-parse HEAD)"
+          } >>"$GITHUB_OUTPUT"
+          echo "$name: $from → $to on $branch" >>"$GITHUB_STEP_SUMMARY"
+      - id: plan
+        if: steps.pick.outputs.name
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ffb.py plan
+
+  build:
+    needs: find
+    if: needs.find.outputs.name
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.find.outputs.sha }}
+      tag: ${{ needs.find.outputs.tag }}
+
+  # auto: main takes the commit only if it hasn't moved, so what's published is
+  # exactly what was built.
+  merge:
+    needs: [find, build]
+    if: needs.find.outputs.mode == 'auto'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      BASE: ${{ needs.find.outputs.base }}
+      SHA: ${{ needs.find.outputs.sha }}
+      BRANCH: ${{ needs.find.outputs.branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - run: |
+          if [ "$(git rev-parse HEAD)" != "$BASE" ]; then
+            git push -q origin --delete "$BRANCH"
+            echo "::error::main moved during the build; the next run tries again"
+            exit 1
+          fi
+          git fetch -q origin "$SHA"
+          git push -q origin "$SHA:refs/heads/main"
+          git push -q origin --delete "$BRANCH"
+
+  publish:
+    needs: [find, merge]
+    uses: ./.github/workflows/publish.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      ref: ${{ needs.find.outputs.sha }}
+      tag: ${{ needs.find.outputs.tag }}
+
+  review:
+    needs: [find, build]
+    if: needs.find.outputs.mode == 'review'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NAME: ${{ needs.find.outputs.name }}
+      FROM: ${{ needs.find.outputs.from }}
+      TO: ${{ needs.find.outputs.to }}
+      BRANCH: ${{ needs.find.outputs.branch }}
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - run: |
+          gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --base main --title "$NAME: $TO" --body "$(
+            cat <<BODY
+          Moves $NAME from \`$FROM\` to \`$TO\`. Every target built and passed its tests: $RUN
+
+          $NAME is reviewed rather than landed automatically because it meets the host at run time (see updates.toml). Before merging, check its release notes for raised driver or system library requirements and for removed or changed APIs that FFmpeg uses. Merging publishes a release.
+          BODY
+          )"
+
+  failed:
+    needs: [find, build]
+    if: always() && needs.build.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: "${{ needs.find.outputs.name }} ${{ needs.find.outputs.to }} doesn't build"
+      RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      BRANCH: ${{ needs.find.outputs.branch }}
+    steps:
+      - run: |
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "The update failed: $RUN
+
+          Its branch, $BRANCH, stays so the version isn't tried again. Fix the build there and open a pull request, or delete the branch to have update.yml try again."

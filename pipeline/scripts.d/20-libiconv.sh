@@ -2,7 +2,7 @@
 
 SCRIPT_REPO="https://git.savannah.gnu.org/git/libiconv.git"
 SCRIPT_MIRROR="git://git.git.savannah.gnu.org/libiconv.git"
-SCRIPT_COMMIT="b5a1735e02bf43ee6e490fcf9395e8abc8d32432"
+SCRIPT_COMMIT="baaba39736e3b498e1597bf0e5e899b1f753fb01"
 
 SCRIPT_REPO2="https://git.savannah.gnu.org/git/gnulib.git"
 SCRIPT_MIRROR2="https://github.com/coreutils/gnulib.git"

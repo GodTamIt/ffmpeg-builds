@@ -1,15 +1,11 @@
 #!/bin/bash
 
+# SDK 12.1 (n12.1.14.1), on purpose. These headers alone set the oldest Nvidia driver
+# the build encodes on: 530.41 on Linux, 531.61 on Windows. 12.1 is the oldest with
+# split-frame encoding (-split_encode_mode); see README.md before moving them.
 SCRIPT_REPO="https://github.com/FFmpeg/nv-codec-headers.git"
-SCRIPT_COMMIT="f2053071ea93137255b6dcf42e9b4c9e0965a44e"
-
-SCRIPT_REPO2="https://github.com/FFmpeg/nv-codec-headers.git"
-SCRIPT_COMMIT2="ced4f8eba3ba5dd431932cba17928f0dffdaeb2b"
-SCRIPT_BRANCH2="sdk/13.0"
-
-SCRIPT_REPO3="https://github.com/FFmpeg/nv-codec-headers.git"
-SCRIPT_COMMIT3="833faee5f7b8d3f56444347c587f4aed11ee213f"
-SCRIPT_BRANCH3="sdk/11.1"
+SCRIPT_COMMIT="7c8e7fc751f803c672b42c37d9199c8a4f98b327"
+SCRIPT_BRANCH="sdk/12.1"
 
 ffbuild_enabled() {
     [[ $TARGET == winarm64 ]] && (( $(ffbuild_ffver) <= 801 )) && return -1
@@ -17,21 +13,7 @@ ffbuild_enabled() {
     return 0
 }
 
-ffbuild_dockerdl() {
-    default_dl ffnvcodec
-    echo "git-mini-clone \"$SCRIPT_REPO2\" \"$SCRIPT_COMMIT2\" ffnvcodec2"
-    echo "git-mini-clone \"$SCRIPT_REPO3\" \"$SCRIPT_COMMIT3\" ffnvcodec3"
-}
-
 ffbuild_dockerbuild() {
-    if (( $FFVER < 800 )); then
-        cd ffnvcodec3
-    elif (( $FFVER <= 801 )); then
-        cd ffnvcodec2
-    else
-        cd ffnvcodec
-    fi
-
     make PREFIX="$FFBUILD_PREFIX" DESTDIR="$FFBUILD_DESTDIR" install
 }
 

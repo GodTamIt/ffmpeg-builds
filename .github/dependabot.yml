@@ -1,0 +1,11 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  # The build images' base. Its digest feeds the image hash, so a bump rebuilds.
+  - package-ecosystem: docker
+    directory: /pipeline/images/base
+    schedule:
+      interval: weekly

@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/mm2/Little-CMS.git"
-SCRIPT_COMMIT="1112313b3784ced9297d8c0ee076aba17499827a"
+SCRIPT_COMMIT="7717fce0d85447ef3b2df0cca2e99207c15eeecd"
 
 ffbuild_enabled() {
     (( $(ffbuild_ffver) >= 501 )) || return -1

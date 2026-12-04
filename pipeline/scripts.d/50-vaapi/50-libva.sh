@@ -1,11 +1,10 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/intel/libva.git"
-SCRIPT_COMMIT="f052e984e0c8bf10784198cc311b23c567b1367f"
+SCRIPT_COMMIT="710eb465c6277ee2cac3e6948767b01eebe7e77a"
 
 ffbuild_depends() {
     echo base
-    echo x11
 }
 
 ffbuild_enabled() {
@@ -17,12 +16,6 @@ ffbuild_enabled() {
 }
 
 ffbuild_dockerbuild() {
-    # This works around an issue of our libxcb-dri3 implib-wrapper not exporting data symbols.
-    # Under normal circumstances, this would break horribly.
-    # But we only want to generate another import lib for libva, so it doesn't matter.
-    echo "#include <xcb/xcbext.h>" >> va/x11/va_dri3.c
-    echo "xcb_extension_t xcb_dri3_id;" >> va/x11/va_dri3.c
-
     # Allow to actually toggle static linking
     sed -i "s/shared_library/library/g" va/meson.build
 
@@ -41,7 +34,7 @@ ffbuild_dockerbuild() {
             --sysconfdir="/etc"
             -Ddriverdir="/usr/lib/x86_64-linux-gnu/dri"
             -Ddisable_drm=false
-            -Dwith_x11=yes
+            -Dwith_x11=no
             -Dwith_glx=no
             -Dwith_wayland=no
         )
@@ -52,7 +45,7 @@ ffbuild_dockerbuild() {
             --sysconfdir="/etc"
             -Ddriverdir="/usr/lib/aarch64-linux-gnu/dri"
             -Ddisable_drm=false
-            -Dwith_x11=yes
+            -Dwith_x11=no
             -Dwith_glx=no
             -Dwith_wayland=no
         )
@@ -77,8 +70,7 @@ ffbuild_dockerbuild() {
     if [[ $TARGET == linux* ]]; then
         gen-implib "$FFBUILD_DESTPREFIX"/lib/{libva.so.2,libva.a}
         gen-implib "$FFBUILD_DESTPREFIX"/lib/{libva-drm.so.2,libva-drm.a}
-        gen-implib "$FFBUILD_DESTPREFIX"/lib/{libva-x11.so.2,libva-x11.a}
-        rm "$FFBUILD_DESTPREFIX"/lib/libva{,-drm,-x11}.so*
+        rm "$FFBUILD_DESTPREFIX"/lib/libva{,-drm}.so*
 
         echo "Libs: -ldl" >> "$FFBUILD_DESTPREFIX"/lib/pkgconfig/libva.pc
     fi

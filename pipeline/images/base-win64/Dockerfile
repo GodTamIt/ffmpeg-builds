@@ -1,9 +1,9 @@
-ARG GH_REPO=ghcr.io/btbn/ffmpeg-builds
+ARG GH_REPO=localhost/ffmpeg-builds
 ARG BASE_TAG_SUFFIX=
 FROM $GH_REPO/base:latest${BASE_TAG_SUFFIX}
 
 RUN --mount=src=ct-ng-config,dst=/.config \
-    git clone --filter=blob:none https://github.com/crosstool-ng/crosstool-ng.git /ct-ng && cd /ct-ng && \
+    git clone --filter=blob:none https://github.com/crosstool-ng/crosstool-ng.git /ct-ng && cd /ct-ng && git checkout deacc28df92242014699eac9220e1d18fac3eeb6 && \
     ./bootstrap && \
     ./configure --enable-local && \
     make -j$(nproc) && \
@@ -26,12 +26,7 @@ RUN \
     apt-get -y clean autoclean && \
     rm -rf /var/lib/apt/lists/*
 
-ENV FFBUILD_TOOLCHAIN=x86_64-w64-mingw32 \
-    FFBUILD_RUST_TARGET=x86_64-pc-windows-gnu
-
-RUN \
-    rustup target add "$FFBUILD_RUST_TARGET" && \
-    echo "[target.$FFBUILD_RUST_TARGET]\nlinker = \"${FFBUILD_TOOLCHAIN}-gcc\"\nar = \"${FFBUILD_TOOLCHAIN}-gcc-ar\"\n" > "$CARGO_HOME"/config.toml
+ENV FFBUILD_TOOLCHAIN=x86_64-w64-mingw32
 
 ADD toolchain.cmake /toolchain.cmake
 ADD cross.meson /cross.meson
