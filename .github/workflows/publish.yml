@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 #
-# Publishes what build.yml built in this run as the release TAG, at commit REF:
-# the archives, manifest.toml, SHA256SUMS and a provenance attestation.
+# Publishes what build.yml built in this run, from commit REF, as the next release
+# of its FFmpeg version: the archives, manifest.toml, SHA256SUMS and a provenance
+# attestation. Callers run it in one never-cancelled concurrency group, so the
+# revision is picked with nothing else publishing, and nothing stops it partway.
 
 name: publish
 
@@ -9,9 +11,6 @@ on:
   workflow_call:
     inputs:
       ref:
-        type: string
-        required: true
-      tag:
         type: string
         required: true
 
@@ -27,28 +26,38 @@ jobs:
       attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag }}
       REF: ${{ inputs.ref }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref }}
-      - uses: actions/download-artifact@v8
+      # Another run may have published these inputs while this one built.
+      - id: plan
+        run: python3 scripts/ffb.py plan
+      - if: steps.plan.outputs.state == 'none'
+        uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: ffmpeg-*
           merge-multiple: true
-      - run: python3 scripts/ffb.py manifest "$TAG" "${TAG##*-r}" dist
-      - run: cd dist && sha256sum -- ffmpeg-* manifest.toml >SHA256SUMS
-      - uses: actions/attest-build-provenance@v4
+      - if: steps.plan.outputs.state == 'none'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          for archive in dist/ffmpeg-*; do
+            mv "$archive" "dist/ffmpeg-$TAG-${archive#dist/ffmpeg-}"
+          done
+          python3 scripts/ffb.py manifest "$TAG" "${TAG##*-r}" dist
+          (cd dist && sha256sum -- ffmpeg-* manifest.toml >SHA256SUMS)
+      - if: steps.plan.outputs.state == 'none'
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/ffmpeg-*
       - name: Release
+        if: steps.plan.outputs.state == 'none'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "$TAG already exists" >&2
-            exit 1
-          fi
           python3 scripts/ffb.py notes >"$RUNNER_TEMP/notes.md"
           gh release create "$TAG" dist/* --target "$REF" --title "FFmpeg ${TAG%-r*}, build ${TAG##*-r}" \
             --notes-file "$RUNNER_TEMP/notes.md" --latest

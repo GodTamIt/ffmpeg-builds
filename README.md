@@ -64,8 +64,8 @@ library moves, and restarts at 1 when FFmpeg's version does. Releases are never
 replaced or deleted while anything might pin them.
 
 Each archive's `ffmpeg/SOURCE.txt` names the FFmpeg commit, this repository at the
-release's tag, and every library's repository and revision: the corresponding source
-the GPL asks for.
+commit it was built from (the one its release's tag names), and every library's
+repository and revision: the corresponding source the GPL asks for.
 
 ## How releases happen
 
@@ -87,6 +87,9 @@ the GPL asks for.
   issue.
 - **`build.yml`** is the build and test both use, and runs on pull requests that touch
   the build.
+- **`publish.yml`** picks the revision and publishes, one at a time across both
+  workflows and never cancelled. A newer push to main cancels an older run's build,
+  since it would only publish inputs main has moved past.
 
 Pull requests never publish, and nothing is published that wasn't built and tested
 from exactly the commit the tag names.

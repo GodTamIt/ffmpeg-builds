@@ -4,6 +4,10 @@
 # ffmpeg.toml, the pipeline or the build scripts (`scripts/ffb.py inputs`), or a
 # reviewed update merged from update.yml. A push that changes none of them, such
 # as to the feature lists or docs, finds its release already there and stops.
+#
+# A newer push cancels an older run's build, which would only publish inputs main
+# has moved past. A publish is never cancelled: stopped partway, it would leave a
+# release missing archives, which `plan` would then take as built.
 
 name: release
 
@@ -15,16 +19,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
   plan:
     runs-on: ubuntu-latest
     outputs:
       state: ${{ steps.plan.outputs.state }}
-      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
       - run: python3 scripts/ffb.py check-version
@@ -36,16 +35,21 @@ jobs:
   build:
     needs: plan
     if: needs.plan.outputs.state == 'none'
+    concurrency:
+      group: release-build
+      cancel-in-progress: true
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
       packages: write
     with:
       ref: ${{ github.sha }}
-      tag: ${{ needs.plan.outputs.tag }}
 
   publish:
     needs: [plan, build]
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     uses: ./.github/workflows/publish.yml
     permissions:
       contents: write
@@ -53,4 +57,3 @@ jobs:
       attestations: write
     with:
       ref: ${{ github.sha }}
-      tag: ${{ needs.plan.outputs.tag }}

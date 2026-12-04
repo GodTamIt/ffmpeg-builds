@@ -42,7 +42,6 @@ jobs:
       branch: ${{ steps.pick.outputs.branch }}
       base: ${{ steps.pick.outputs.base }}
       sha: ${{ steps.pick.outputs.sha }}
-      tag: ${{ steps.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -81,11 +80,6 @@ jobs:
             echo "sha=$(git rev-parse HEAD)"
           } >>"$GITHUB_OUTPUT"
           echo "$name: $from → $to on $branch" >>"$GITHUB_STEP_SUMMARY"
-      - id: plan
-        if: steps.pick.outputs.name
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ffb.py plan
 
   build:
     needs: find
@@ -96,7 +90,6 @@ jobs:
       packages: write
     with:
       ref: ${{ needs.find.outputs.sha }}
-      tag: ${{ needs.find.outputs.tag }}
 
   # auto: main takes the commit only if it hasn't moved, so what's published is
   # exactly what was built.
@@ -126,6 +119,9 @@ jobs:
 
   publish:
     needs: [find, merge]
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     uses: ./.github/workflows/publish.yml
     permissions:
       contents: write
@@ -133,7 +129,6 @@ jobs:
       attestations: write
     with:
       ref: ${{ needs.find.outputs.sha }}
-      tag: ${{ needs.find.outputs.tag }}
 
   review:
     needs: [find, build]

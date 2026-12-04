@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 #
 # Builds every target and tests each on its own platform, leaving one archive per
-# target as an artifact (ffmpeg-<target>). Pull requests run it as a check; the
+# target as an artifact (ffmpeg-<target>), whose SOURCE.txt names the commit built. Pull requests run it as a check; the
 # release and update workflows call it, then publish what it built.
 
 name: build
@@ -21,10 +21,6 @@ on:
         description: The commit to build
         type: string
         required: true
-      tag:
-        description: The release the build will be, which SOURCE.txt names
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -35,8 +31,6 @@ concurrency:
 
 env:
   REF: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
-  # What SOURCE.txt points at: the release tag once there is one, else the commit.
-  TAG: ${{ inputs.tag || github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   build:
@@ -95,8 +89,8 @@ jobs:
           brew install --quiet nasm cmake meson ninja pkg-config autoconf automake libtool subversion zstd
           export MACOSX_DEPLOYMENT_TARGET=12.0
           ./build-macos.sh "$(python3 scripts/ffb.py field commit)" "$RUNNER_TEMP/ffmpeg"
-      - run: python3 scripts/ffb.py source "$RUNNER_TEMP/ffmpeg" "$TAG"
-      - run: scripts/package.sh "$TARGET" "$TAG" "$RUNNER_TEMP/ffmpeg" dist
+      - run: python3 scripts/ffb.py source "$RUNNER_TEMP/ffmpeg" "$REF"
+      - run: scripts/package.sh "$TARGET" "$RUNNER_TEMP/ffmpeg" dist
       - uses: actions/upload-artifact@v7
         with:
           name: ffmpeg-${{ matrix.target }}

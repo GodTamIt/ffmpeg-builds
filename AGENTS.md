@@ -21,6 +21,7 @@ scripts/smoke.sh   real encodes against a build
 
 - **A release is exactly what was tested.** `publish.yml` only ships artifacts built in the same run, from the commit the tag names. Never upload to an existing release, and never move or delete a tag something may pin.
 - **`scripts/ffb.py inputs` decides whether a push releases.** Anything that changes what's built must be in `INPUTS` (`ffb.py`) and in `build-images.sh`'s image hash. The `[required]` and per-target feature lists are deliberately left out.
+- **Revisions are picked in `publish.yml`, never earlier.** Both callers run it in the `release-publish` concurrency group, never cancelled, so two runs can't take the same revision and a release is never left half uploaded. Builds don't know their tag: `SOURCE.txt` names the commit, and archives get their tagged names when published.
 - **Release notes end with `inputs: <hash>`.** `plan` finds existing releases by that line; don't edit it.
 - **Tracked pins sit on releases.** `updates.toml` patterns fix the major version, and that's what makes an `auto` update compatible. Widening one is a reviewed change. Anything loaded from the host at run time (libva, libdrm, AMF, oneVPL, Vulkan, mingw) is `review`.
 - **The NVENC headers are never tracked.** They alone set the oldest Nvidia driver that encodes (SDK 12.1: 530.41, Windows 531.61). Moving them is a decision for everyone pinning these builds.
