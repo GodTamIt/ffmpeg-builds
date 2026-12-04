@@ -127,7 +127,7 @@ jobs:
         shell: pwsh
         run: Expand-Archive -Path (Get-Item dist/*.zip) -DestinationPath dist
       - if: runner.os != 'Windows'
-        run: tar --use-compress-program=zstd -xf dist/*.tar.zst -C dist
+        run: zstd -dc dist/*.tar.zst | tar -xf - -C dist
       # Nothing from the build machine: only the OS's own libraries.
       - if: runner.os == 'macOS'
         run: |

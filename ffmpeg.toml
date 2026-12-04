@@ -47,7 +47,7 @@ encoders = [
 decoders = ["libdav1d", "hevc", "h264", "vp9", "opus", "aac", "webp", "png", "mjpeg"]
 filters = [
   "drawtext", "subtitles", "zscale", "tonemap", "scale", "format", "fps", "setpts",
-  "hwupload", "hwdownload", "hwmap", "tile", "overlay", "pad", "crop", "fade", "concat",
+  "hwupload", "hwdownload", "hwmap", "setparams", "tile", "overlay", "pad", "crop", "fade", "concat",
   "aresample", "amix", "sidechaincompress", "signalstats", "thumbnail",
 ]
 muxers = ["mp4", "hls", "matroska", "webm", "mpegts", "flv", "image2", "image2pipe", "webvtt", "rawvideo", "s16le", "null"]
