@@ -171,9 +171,12 @@ if [ "$(uname)" = Darwin ]; then
 else
     platform=(--extra-libs=-lm '--extra-ldexeflags=-Wl,-rpath,\\\$\$ORIGIN/../lib')
 fi
+# Without the --disable-*, configure finds Homebrew's X11, xcb or SDL2 when a host
+# has them, for screen capture and playback, and links them from /opt/homebrew.
 ./configure --prefix="$work/ffmpeg-out" --pkg-config-flags=--static \
     --enable-gpl --enable-version3 --disable-debug --disable-doc --disable-ffplay \
     --enable-shared --disable-static \
+    --disable-xlib --disable-libxcb --disable-sdl2 \
     --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
     --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libopus --enable-libmp3lame \
     --enable-libdav1d --enable-libzimg --enable-libass --enable-libfreetype \
