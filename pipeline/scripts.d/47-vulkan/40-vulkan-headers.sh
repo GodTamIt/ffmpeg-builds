@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/KhronosGroup/Vulkan-Headers.git"
-SCRIPT_COMMIT="ca4ece43971296ea761ab4d80425b2bdc142db71"
+SCRIPT_COMMIT="v1.4.366"
 SCRIPT_TAGFILTER="v?.*.*"
 
 ffbuild_enabled() {
