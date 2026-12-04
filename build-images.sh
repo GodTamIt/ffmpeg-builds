@@ -73,8 +73,11 @@ base() {
     echo "$image isn't in the registry, and this run can't push it" >&2
     exit 1
   fi
+  # The toolchain build downloads its sources from mirrors that sometimes serve a
+  # bad file, which its digests then refuse; once more usually gets a good one.
   # shellcheck disable=SC2046
-  docker buildx build --push $(cache "$(basename "$context")") -t "$image" "$@" "$context" >&2
+  docker buildx build --push $(cache "$(basename "$context")") -t "$image" "$@" "$context" >&2 ||
+    docker buildx build --push $(cache "$(basename "$context")") -t "$image" "$@" "$context" >&2
 }
 
 base "$BASE_IMAGE$DOCKER_TAG_SUFFIX" images/base
