@@ -39,7 +39,7 @@ die() {
 
 # --- toolchains -----------------------------------------------------------------
 
-cflags=() ldflags=() configure=() cross_cpu='' cross_system=''
+cflags=() ldflags=() configure=() cross_cpu='' cross_system='' rust_target=''
 
 case $target in
 linux-* | windows-x86_64)
@@ -96,6 +96,12 @@ android-*)
   cross_system=android cross_cpu=$arch
   cmake_toolchain=(-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake"
     -DANDROID_ABI="$abi" -DANDROID_PLATFORM="android-$api" -DANDROID_STL=none)
+  case $abi in
+  arm64-v8a) rust_target=aarch64-linux-android ;;
+  armeabi-v7a) rust_target=armv7-linux-androideabi ;;
+  x86) rust_target=i686-linux-android ;;
+  x86_64) rust_target=x86_64-linux-android ;;
+  esac
   configure=(--target-os=android --arch="$arch" --enable-cross-compile
     --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM -g" --strip="$STRIP")
   ;;
@@ -121,6 +127,14 @@ ios-* | macos-*)
   ldflags=("${cflags[@]}")
   ffarch=$arch
   [ "$arch" != arm64 ] || ffarch=aarch64
+  case $target in
+  ios-arm64) rust_target=aarch64-apple-ios ;;
+  ios-simulator-arm64) rust_target=aarch64-apple-ios-sim ;;
+  ios-simulator-x86_64) rust_target=x86_64-apple-ios ;;
+  macos-*) rust_target=$ffarch-apple-darwin ;;
+  esac
+  # What Rust's standard library is built for.
+  if [ "$os" = ios ]; then export IPHONEOS_DEPLOYMENT_TARGET=$min; else export MACOSX_DEPLOYMENT_TARGET=$min; fi
   cross_system=darwin cross_cpu=$ffarch
   cmake_toolchain=(-DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES="$arch"
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$min")
@@ -144,11 +158,14 @@ esac
 
 # --- dependencies, when not in an image -------------------------------------------
 
+# A pipeline stage's pin, or one of sdk/deps/ for what only the SDK builds.
 pinned() {
-  sed -n "s/^$2=\"\(.*\)\"$/\1/p" "$scripts/$1.sh" | head -1
+  local file=$scripts/$1.sh
+  [ -f "$file" ] || file=$here/sdk/deps/$1.sh
+  sed -n "s/^$2=\"\(.*\)\"$/\1/p" "$file" | head -1
 }
 
-# Fetches a pipeline script's pinned revision into $work/src/<name> and enters it.
+# Fetches a pinned revision into $work/src/<name> and enters it.
 enter() {
   local name=$1 script=$2 repo rev
   repo=$(pinned "$script" SCRIPT_REPO)
@@ -264,6 +281,61 @@ build_deps() {
     enter ffnvcodec 50-ffnvcodec
     make PREFIX="$prefix" install
   fi
+
+  [ -z "$rust_target" ] || build_libdovi "$prefix"
+}
+
+# libdovi is Rust: a static library with the parts of Rust's standard library it
+# uses, built by the rustup toolchain sdk.toml names.
+build_libdovi() {
+  local prefix=$1 rust lib natives
+  rust=$(toolchain rust)
+  command -v rustup >/dev/null || die "libdovi needs rustup, for Rust $rust and $rust_target"
+  rustup toolchain install "$rust" --profile minimal --no-self-update --target "$rust_target" >/dev/null
+  enter libdovi libdovi
+  cargo "+$rust" rustc --locked --release --manifest-path dolby_vision/Cargo.toml \
+    --features capi --target "$rust_target" --target-dir target --crate-type staticlib \
+    -- -C panic=abort -C relocation-model=pic --print native-static-libs >"$work/libdovi.log" 2>&1 ||
+    {
+      tail -40 "$work/libdovi.log" >&2
+      die "libdovi failed to build"
+    }
+  # What a program linking it needs besides.
+  natives=$(sed -n 's/.*native-static-libs: //p' "$work/libdovi.log" | tail -1)
+  lib=target/$rust_target/release/libdolby_vision.a
+  mkdir -p "$prefix/lib/pkgconfig" "$prefix/include/libdovi"
+  cp "$lib" "$prefix/lib/libdovi.a"
+  if [[ $target == android-* ]]; then
+    # The archive carries Rust's compiler_builtins, which defines the C runtime's
+    # own intrinsics: on armeabi-v7a, __aeabi_memcpy and the like as a
+    # word-at-a-time loop. Linked ahead of the NDK's compiler-rt and libc, FFmpeg
+    # would take memcpy, memmove and memset from it instead of bionic's. Whatever
+    # compiler-rt or libc also defines stays local to the archive, so FFmpeg's
+    # references and libdovi's own bind to the toolchain's. (Not libm's: libdovi
+    # defines floor, fmod and the like too, and keeping those would need -lm in
+    # FFmpeg's configure check for -ldovi.)
+    {
+      "$NM" --defined-only --extern-only --format=just-symbols "$("$CC" -rtlib=compiler-rt -print-libgcc-file-name)"
+      "$NM" --dynamic --defined-only --format=just-symbols "$("$CC" -print-file-name=libc.so)"
+    } | sed 's/@.*//; /:$/d; /^$/d' | LC_ALL=C sort -u >"$work/toolchain-symbols.txt"
+    "$NM" --defined-only --extern-only --format=just-symbols "$prefix/lib/libdovi.a" |
+      sed '/:$/d; /^$/d' | LC_ALL=C sort -u |
+      LC_ALL=C comm -12 - "$work/toolchain-symbols.txt" >"$work/localize-symbols.txt"
+    "$bin/llvm-objcopy" --localize-symbols="$work/localize-symbols.txt" "$prefix/lib/libdovi.a"
+  fi
+  cp "$here/sdk/deps/libdovi/rpu_parser.h" "$prefix/include/libdovi/"
+  cat >"$prefix/lib/pkgconfig/dovi.pc" <<PC
+prefix=$prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: dovi
+Description: Dolby Vision metadata parsing and writing
+Version: $(pinned libdovi SCRIPT_VERSION)
+Libs: -L\${libdir} -ldovi
+Libs.private: $natives
+Cflags: -I\${includedir}
+PC
 }
 
 if [ "$target" = windows-x86_64 ]; then
@@ -326,6 +398,15 @@ android-*)
   ;;
 ios-* | macos-*) features+=(--enable-securetransport --enable-videotoolbox) ;;
 esac
+[ -z "$rust_target" ] || features+=(--enable-libdovi)
+
+# The SDK's patches (sdk/patches/README.md): series.common on every slice, then
+# its platform's series.
+case $target in
+android-*) series=android ;;
+ios-* | macos-*) series=apple ;;
+*) series='' ;;
+esac
 
 commit=$(ffb field commit)
 echo "==> ffmpeg $commit"
@@ -337,6 +418,14 @@ if [ ! -d ffmpeg/.git ]; then
   git -C ffmpeg checkout --quiet FETCH_HEAD
 fi
 cd ffmpeg
+git checkout --quiet --force "$commit"
+git clean --quiet -fdx
+for list in common ${series:+"$series"}; do
+  while read -r patch; do
+    [[ -z $patch || $patch == \#* ]] && continue
+    git apply --whitespace=nowarn "$here/sdk/patches/pool/$patch" || die "sdk/patches/pool/$patch doesn't apply"
+  done <"$here/sdk/patches/series.$list"
+done
 ffb field version >VERSION
 rm -rf "$work/ffbuild" && mkdir "$work/ffbuild" && cd "$work/ffbuild"
 
@@ -356,6 +445,9 @@ rm -rf "$work/ffbuild" && mkdir "$work/ffbuild" && cd "$work/ffbuild"
   }
 make -j"$jobs" >/dev/null
 make install >/dev/null
+if [ -n "$rust_target" ]; then
+  grep -q -- '-ldovi' "$stage/lib/pkgconfig/libavcodec.pc" || die "libavcodec.pc doesn't link libdovi"
+fi
 
 # What consumers can ask of the build, and what sdk-verify reads.
 mkdir -p "$stage/share/ffmpeg-sdk/licenses"

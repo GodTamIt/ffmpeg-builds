@@ -16,6 +16,8 @@ xcode = "16.4"
 ios_min = "15.0"
 macos_min = "11.0"
 meson = "1.11.0"
+# Builds libdovi (Rust) for the Android and Apple slices, through rustup.
+rust = "1.100.1"
 # The oldest libva (VA-API) a Linux slice runs with, as in Ubuntu 22.04: its headers
 # decide which VA-API calls FFmpeg makes. AV1 decoding needs 2.8.
 linux_libva = "2.14.0"

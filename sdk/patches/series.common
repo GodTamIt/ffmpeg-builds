@@ -1,0 +1,11 @@
+0021-dolby-vision-convert-profile7-rpu-to-p81.patch
+0022-pgssub-clear-palette-clut-on-epoch-flush.patch
+0029-tcp-resolve-each-address-family-separately.patch
+0010-hevc-downlevel-duplicate-dovi-rpu-log.patch
+0030-hevc-skip-software-tables-under-hwaccel.patch
+0035-tls-openssl-read-ahead.patch
+0039-spdifenc-preserve-truehd-mat-padding-across-branches.patch
+0042-lavu-tx-aarch64-neon-inverse-mdct.patch
+0080-http-persistent-range-requests.patch
+0081-http-reuse-a-connection-only-when-safe.patch
+0043-seek-rescale-index-timestamps-once.patch

@@ -417,7 +417,10 @@ SDK_LIBRARIES = {
     "xml2": "25-libxml2.sh",
     "z": "20-zlib.sh",
     "iconv": "20-libiconv.sh",
+    "dovi": "sdk/deps/libdovi.sh",
 }
+# Libraries whose pkg-config file the SDK ships as well: libplacebo can use libdovi.
+SDK_PKGCONFIG = {"dovi"}
 # Headers only, loading the driver's library at run time.
 SDK_HEADERS = {"ffnvcodec": "50-ffnvcodec.sh"}
 # The license file each pin carries.
@@ -427,6 +430,7 @@ SDK_LICENSES = {
     "25-libxml2.sh": "Copyright",
     "20-zlib.sh": "LICENSE",
     "20-libiconv.sh": "COPYING.LIB",
+    "sdk/deps/libdovi.sh": "dolby_vision/LICENSE",
 }
 # Libraries the images build that a slice links from the host instead: VA-API's
 # are stubs there that abort when the real library is missing.
@@ -445,7 +449,7 @@ SDK_INPUTS = [
     "pipeline/scripts.d/50-vaapi",
     # The toolchain and base stages every library builds on.
     *sorted(p.relative_to(ROOT).as_posix() for p in SCRIPTS.glob("1[05]-*")),
-    *sorted({f"pipeline/scripts.d/{s}" for s in [*SDK_LIBRARIES.values(), *SDK_HEADERS.values()]}),
+    *sorted({f"pipeline/scripts.d/{s}" for s in [*SDK_LIBRARIES.values(), *SDK_HEADERS.values()] if not s.startswith("sdk/")}),
 ]
 
 
@@ -474,8 +478,19 @@ def sdk_targets() -> list[dict]:
             for name, target in sdk_config()["targets"].items()]
 
 
+def script_path(script: str) -> Path:
+    """A pipeline stage, or one of sdk/deps/ (what only the SDK builds)."""
+    return ROOT / script if script.startswith("sdk/") else SCRIPTS / script
+
+
 def script_values(script: str) -> dict[str, str]:
-    return dict(re.findall(r'^SCRIPT_([A-Z0-9]+)="(.*)"$', (SCRIPTS / script).read_text(), re.M))
+    return dict(re.findall(r'^SCRIPT_([A-Z0-9]+)="(.*)"$', script_path(script).read_text(), re.M))
+
+
+def component_name(script: str) -> str:
+    """50-dav1d.sh is dav1d; sdk/deps/libdovi.sh is libdovi."""
+    stem = Path(script).name.removesuffix(".sh")
+    return stem.split("-", 1)[1] if re.match(r"\d\d-", stem) else stem
 
 
 def link_names(pc: Path) -> list[str]:
@@ -525,6 +540,9 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
             die(f"{target} links lib{name}.a from {deps_dir}, which sdk/ doesn't know the source of")
         shutil.copy2(archive, out_dir / "lib")
         scripts.add(SDK_LIBRARIES[name])
+        # Its own pkg-config file too, for other libraries a consumer builds on it.
+        if name in SDK_PKGCONFIG:
+            pcs.append(shutil.copy2(deps_dir / "lib" / "pkgconfig" / f"{name}.pc", out_dir / "lib" / "pkgconfig"))
     configured = (out_dir / "share" / "ffmpeg-sdk" / "config.h").read_text()
     for header, script in SDK_HEADERS.items():
         if f'--enable-{header}' in configured:
@@ -547,7 +565,7 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
             continue
         values = script_values(script)
         repos = [values["REPO"], *([values["MIRROR"]] if "MIRROR" in values else [])]
-        name = script.removesuffix(".sh").split("-", 1)[1]
+        name = component_name(script)
         (licenses / name).write_bytes(fetch_file(repos, values["COMMIT"], SDK_LICENSES[script]))
 
     # Which pins went in, for SOURCE.txt and the manifest.
@@ -592,7 +610,7 @@ def sdk_source(directory: str, ref: str) -> None:
     lines = ""
     for script in (share / "components.txt").read_text().split():
         values = script_values(script)
-        lines += f"  {script.removesuffix('.sh').split('-', 1)[1]:9}  {values['REPO']}  {values['COMMIT']}\n"
+        lines += f"  {component_name(script):9}  {values['REPO']}  {values['COMMIT']}\n"
     license = tomllib.loads((share / "buildinfo.toml").read_text())["license"]
     (Path(directory) / "SOURCE.txt").write_text(f"""\
 The source of the libraries in this directory. FFmpeg is under the {license}
@@ -648,7 +666,7 @@ def sdk_manifest(tag: str, revision: str, directory: str) -> None:
         if script not in seen:
             seen.add(script)
             values = script_values(script)
-            out.append(f"[components.{script.removesuffix('.sh').split('-', 1)[1]}]")
+            out.append(f"[components.{component_name(script)}]")
             for key in ("REPO", "COMMIT", "REPO2", "COMMIT2"):
                 if key in values:
                     out.append(f"{key.lower()} = {json.dumps(values[key])}")
@@ -671,7 +689,7 @@ def sdk_notes() -> None:
         if script not in seen:
             seen.add(script)
             rev = script_values(script)["COMMIT"]
-            rows.append((script.removesuffix(".sh").split("-", 1)[1], f"`{rev[:12]}`" if re.fullmatch(r"[0-9a-f]{40}", rev) else rev))
+            rows.append((component_name(script), f"`{rev[:12]}`" if re.fullmatch(r"[0-9a-f]{40}", rev) else rev))
     table = "\n".join(f"| {name} | {version} |" for name, version in rows)
     print(f"""\
 FFmpeg {cfg['version']} as static LGPL libraries and headers, for players to link into a library of their own: {', '.join(sdk['targets'])}.

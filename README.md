@@ -113,7 +113,7 @@ the platform's hardware decoders, the encoders and muxers a player uses
 | `linux-x86_64`, `linux-arm64` | with the server image's toolchain (glibc 2.28) | libm, libdl, libpthread, and VA-API's libva (2.14 or newer), libva-drm and libdrm |
 | `windows-x86_64` | in the server's image (mingw-w64, UCRT) | Windows' own DLLs |
 | `windows-arm64` | MSYS2 CLANGARM64 | Windows' own DLLs |
-| `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk |
+| `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk, liblog |
 | `ios-arm64`, `ios-simulator-arm64`, `-x86_64`, `macos-arm64`, `-x86_64` | Xcode | libz and Apple's frameworks |
 
 It also links dav1d and libxml2 (DASH) everywhere, OpenSSL on Linux and Android,
@@ -122,6 +122,13 @@ beside FFmpeg's, so `pkg-config --static` finds everything. Windows x86_64 takes
 them from its server image; every other slice builds them, Linux with the image's
 toolchain. NVDEC comes with FFmpeg's ffnvcodec
 headers on x86_64 Linux and Windows, which load the driver at run time.
+
+Unlike the server builds, its FFmpeg carries players' patches (`sdk/patches/`,
+from edde746/mpv-build): HTTP connections kept across seeks, MediaCodec and
+VideoToolbox fixes, Dolby Vision profile 7 rewritten as 8.1 for the decoders that
+take only 8.1, and more. That rewrite links libdovi (Rust) on Android and Apple
+slices, built with the Rust toolchain `sdk.toml` names; its `dovi.pc` ships too,
+for libplacebo.
 
 `sdk.toml` holds the slices, the toolchains (the NDK, Xcode, deployment targets)
 and what every slice must have, checked against FFmpeg's own `config_components.h`.
@@ -175,7 +182,8 @@ FFmpeg commit, the images' toolchains, or the pin of a library it links
 - **The SDK**: `sdk/build.sh` builds a slice, `sdk.toml` lists them and what each
   must have. A library the SDK links needs its script in `SDK_LIBRARIES` in
   `scripts/ffb.py`, which also decides its license file and its place in
-  `sdk-inputs`.
+  `sdk-inputs`; one only the SDK builds pins in `sdk/deps/` instead (libdovi).
+  `sdk/patches/README.md` says how to move the patches with FFmpeg.
 - **To track a library**: add it to `updates.toml` with the regex its release tags
   match. Its pin moves to the newest match on the next run, even if that's older
   than a branch commit it was on.
