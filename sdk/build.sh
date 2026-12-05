@@ -39,7 +39,7 @@ die() {
 
 # --- toolchains -----------------------------------------------------------------
 
-cflags=() ldflags=() configure=() cross_cpu='' cross_system='' rust_target=''
+cflags=() ldflags=() configure=() cross_cpu='' cross_system='' rust_target='' rust_env=()
 
 case $target in
 linux-* | windows-x86_64)
@@ -133,8 +133,11 @@ ios-* | macos-*)
   ios-simulator-x86_64) rust_target=x86_64-apple-ios ;;
   macos-*) rust_target=$ffarch-apple-darwin ;;
   esac
-  # What Rust's standard library is built for.
-  if [ "$os" = ios ]; then export IPHONEOS_DEPLOYMENT_TARGET=$min; else export MACOSX_DEPLOYMENT_TARGET=$min; fi
+  # What libdovi is built for. Only cargo gets it: with IPHONEOS_DEPLOYMENT_TARGET
+  # in its environment, clang without a -target builds for iOS, and FFmpeg's
+  # build-time generators wouldn't run on the Mac.
+  rust_env=(MACOSX_DEPLOYMENT_TARGET="$min")
+  [ "$os" != ios ] || rust_env=(IPHONEOS_DEPLOYMENT_TARGET="$min")
   cross_system=darwin cross_cpu=$ffarch
   cmake_toolchain=(-DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES="$arch"
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$min")
@@ -293,7 +296,7 @@ build_libdovi() {
   command -v rustup >/dev/null || die "libdovi needs rustup, for Rust $rust and $rust_target"
   rustup toolchain install "$rust" --profile minimal --no-self-update --target "$rust_target" >/dev/null
   enter libdovi libdovi
-  cargo "+$rust" rustc --locked --release --manifest-path dolby_vision/Cargo.toml \
+  env ${rust_env[@]+"${rust_env[@]}"} cargo "+$rust" rustc --locked --release --manifest-path dolby_vision/Cargo.toml \
     --features capi --target "$rust_target" --target-dir target --crate-type staticlib \
     -- -C panic=abort -C relocation-model=pic --print native-static-libs >"$work/libdovi.log" 2>&1 ||
     {
