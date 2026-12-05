@@ -419,8 +419,10 @@ SDK_LIBRARIES = {
     "iconv": "20-libiconv.sh",
     "dovi": "sdk/deps/libdovi.sh",
 }
-# Libraries whose pkg-config file the SDK ships as well: libplacebo can use libdovi.
-SDK_PKGCONFIG = {"dovi"}
+# Libraries whose pkg-config file and headers (their include/ directory) the SDK
+# ships as well, for other libraries a consumer builds on them: libplacebo can use
+# libdovi.
+SDK_PKGCONFIG = {"dovi": "libdovi"}
 # Headers only, loading the driver's library at run time.
 SDK_HEADERS = {"ffnvcodec": "50-ffnvcodec.sh"}
 # The license file each pin carries.
@@ -540,9 +542,10 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
             die(f"{target} links lib{name}.a from {deps_dir}, which sdk/ doesn't know the source of")
         shutil.copy2(archive, out_dir / "lib")
         scripts.add(SDK_LIBRARIES[name])
-        # Its own pkg-config file too, for other libraries a consumer builds on it.
         if name in SDK_PKGCONFIG:
             pcs.append(shutil.copy2(deps_dir / "lib" / "pkgconfig" / f"{name}.pc", out_dir / "lib" / "pkgconfig"))
+            include = SDK_PKGCONFIG[name]
+            shutil.copytree(deps_dir / "include" / include, out_dir / "include" / include)
     configured = (out_dir / "share" / "ffmpeg-sdk" / "config.h").read_text()
     for header, script in SDK_HEADERS.items():
         if f'--enable-{header}' in configured:
