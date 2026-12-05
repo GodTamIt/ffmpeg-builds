@@ -626,13 +626,20 @@ def sdk_manifest(tag: str, revision: str, directory: str) -> None:
             f'sha256 = "{sha256_file(archive)}"',
             "",
         ]
-    out.append("[components]")
-    out.append(f'"ffmpeg" = "{cfg["commit"]}"')
+    # Where each component's source is, at the revision built, for consumers that
+    # must offer the corresponding source of what they link (`repo2`/`commit2`: a
+    # second tree its build needs, such as gnulib for libiconv).
+    out += ["[components.ffmpeg]", 'repo = "https://github.com/FFmpeg/FFmpeg.git"', f'commit = "{cfg["commit"]}"', ""]
     seen = set()
     for script in [*SDK_LIBRARIES.values(), *SDK_HEADERS.values()]:
         if script not in seen:
             seen.add(script)
-            out.append(f'"{script.removesuffix(".sh").split("-", 1)[1]}" = "{script_values(script)["COMMIT"]}"')
+            values = script_values(script)
+            out.append(f"[components.{script.removesuffix('.sh').split('-', 1)[1]}]")
+            for key in ("REPO", "COMMIT", "REPO2", "COMMIT2"):
+                if key in values:
+                    out.append(f"{key.lower()} = {json.dumps(values[key])}")
+            out.append("")
     text = "\n".join(out) + "\n"
     tomllib.loads(text)
     (Path(directory) / "manifest.toml").write_text(text)

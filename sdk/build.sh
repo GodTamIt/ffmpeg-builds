@@ -178,6 +178,15 @@ INI
   echo "$file"
 }
 
+# CMake takes a bare tool name as a path in the source tree, and MSYS2's native CMake
+# wants a Windows one.
+tool_path() {
+  local path
+  path=$(command -v "$1")
+  if [ -n "${MSYSTEM:-}" ]; then path=$(cygpath -m "$path"); fi
+  echo "$path"
+}
+
 build_deps() {
   local prefix=$1 meson_cross=()
   [ -z "$cross_system" ] || meson_cross=(--cross-file "$(cross_file)")
@@ -194,7 +203,7 @@ build_deps() {
   rm -rf build
   cmake -G Ninja -S . -B build -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DCMAKE_C_COMPILER="$CC" -DCMAKE_AR="$AR" -DCMAKE_RANLIB="$RANLIB" \
+    -DCMAKE_C_COMPILER="$CC" -DCMAKE_AR="$(tool_path "$AR")" -DCMAKE_RANLIB="$(tool_path "$RANLIB")" \
     -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_LZMA=OFF \
     -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_DOCS=OFF \
     ${cmake_toolchain[@]+"${cmake_toolchain[@]}"}
@@ -280,10 +289,13 @@ ffb field version >VERSION
 rm -rf "$work/ffbuild" && mkdir "$work/ffbuild" && cd "$work/ffbuild"
 
 # Only what's asked for: --disable-autodetect keeps a library the host happens to
-# have out of the build.
+# have out of the build. A player encodes only screenshots, and muxes only
+# recordings and the S/PDIF frames of audio passthrough; every other encoder and
+# muxer would be a fifth of a player's library for nothing.
 "$work/src/ffmpeg/configure" --prefix="$stage" --libdir="$stage/lib" --pkg-config-flags=--static \
   --enable-static --disable-shared --enable-pic --disable-gpl --disable-nonfree \
   --disable-autodetect --disable-programs --disable-avdevice --disable-doc --disable-debug \
+  --disable-encoders --enable-encoder=mjpeg,png --disable-muxers --enable-muxer=matroska,mpegts,spdif \
   --extra-cflags="${cflags[*]}" --extra-cxxflags="${cflags[*]}" --extra-objcflags="${cflags[*]}" \
   --extra-ldflags="${ldflags[*]}" "${configure[@]}" "${features[@]}" >/dev/null ||
   {
