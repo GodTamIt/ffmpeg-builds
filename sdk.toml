@@ -16,6 +16,9 @@ xcode = "16.4"
 ios_min = "15.0"
 macos_min = "11.0"
 meson = "1.11.0"
+# The oldest libva (VA-API) a Linux slice runs with, as in Ubuntu 22.04: its headers
+# decide which VA-API calls FFmpeg makes. AV1 decoding needs 2.8.
+linux_libva = "2.14.0"
 
 # `pipeline` slices build in that server image, which already holds every library
 # they link, cross-compiled for its oldest supported libc. The rest build natively:

@@ -528,7 +528,7 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
 
     # Every spelling of the build's prefixes (MSYS2 tools write C:/... and /c/...)
     # becomes the SDK's own, wherever it's unpacked.
-    spellings = [re.escape(str(p)) for p in (stage_dir, deps_dir)] + [r"(?:[A-Za-z]:)?/[^\s:]*/sdk-(?:stage|deps)-prefix"]
+    spellings = [re.escape(str(p)) for p in (stage_dir, deps_dir)] + [r"(?:[A-Za-z]:)?/[^\s:]*/sdk-(?:stage|deps|va)-prefix"]
     prefixes = re.compile("|".join(sorted(spellings, key=len, reverse=True)))
     for pc in map(Path, pcs):
         text = prefixes.sub("${prefix}", pc.read_text())

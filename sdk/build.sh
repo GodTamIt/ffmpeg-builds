@@ -228,6 +228,26 @@ else
   export PKG_CONFIG_LIBDIR=$deps/lib/pkgconfig
 fi
 
+# VA-API comes from the host, and FFmpeg calls whatever its headers offer: built
+# against the image's newer libva, it would need that libva everywhere it runs. So
+# Linux slices compile against the oldest libva sdk.toml supports, whose headers
+# come first.
+if [[ $target == linux-* ]]; then
+  libva=$(toolchain linux_libva)
+  echo "==> libva $libva (headers)"
+  rm -rf "$work/src/libva" "$work/libva-build"
+  git -c advice.detachedHead=false clone --quiet --depth=1 --branch "$libva" https://github.com/intel/libva.git "$work/src/libva"
+  meson setup "$work/libva-build" "$work/src/libva" --prefix="$work/sdk-va-prefix" --libdir=lib \
+    --cross-file=/cross.meson -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Denable_docs=false >/dev/null
+  ninja -C "$work/libva-build" install >/dev/null
+  # Ahead of the image's own, in the environment too, which configure also reads;
+  # the image's libva is a stub that loads the real one, not what to link with.
+  cflags=("-I$work/sdk-va-prefix/include" "${cflags[@]}")
+  ldflags=("-L$work/sdk-va-prefix/lib" "${ldflags[@]}")
+  export CFLAGS="-I$work/sdk-va-prefix/include $CFLAGS" LDFLAGS="-L$work/sdk-va-prefix/lib $LDFLAGS"
+  export PKG_CONFIG_LIBDIR=$work/sdk-va-prefix/lib/pkgconfig:$PKG_CONFIG_LIBDIR
+fi
+
 # --- FFmpeg -----------------------------------------------------------------------
 
 features=(--enable-network --enable-zlib --enable-libdav1d --enable-libxml2)

@@ -109,7 +109,7 @@ platform's hardware decoders, and no programs or libavdevice.
 
 | Slice | Built | Links from the system |
 | --- | --- | --- |
-| `linux-x86_64`, `linux-arm64` | in the server's image (glibc 2.28) | libm, libdl, libpthread, libva and libva-drm (VA-API) |
+| `linux-x86_64`, `linux-arm64` | in the server's image (glibc 2.28) | libm, libdl, libpthread, and VA-API's libva (2.14 or newer), libva-drm and libdrm |
 | `windows-x86_64` | in the server's image (mingw-w64, UCRT) | Windows' own DLLs |
 | `windows-arm64` | MSYS2 CLANGARM64 | Windows' own DLLs |
 | `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk |

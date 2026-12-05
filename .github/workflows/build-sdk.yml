@@ -191,7 +191,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends gcc pkgconf libva-dev zstd
+          sudo apt-get install -y -qq --no-install-recommends gcc pkgconf libva-dev libdrm-dev zstd
       - if: runner.os == 'macOS'
         run: |
           sudo xcode-select --switch "/Applications/Xcode_$(python3 scripts/ffb.py sdk-field toolchain.xcode).app/Contents/Developer"
