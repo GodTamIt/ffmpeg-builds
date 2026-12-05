@@ -14,6 +14,9 @@ for:
 Builds are shared (`bin/` with `lib/` beside it, found through `$ORIGIN` or
 `@executable_path`) and GPL-3.0, since they include x264 and x265.
 
+For players, there's also [an SDK](#the-sdk): FFmpeg's static LGPL libraries and
+headers, for linking into a library of your own on desktop and mobile.
+
 ## What's in it
 
 Only what serving video needs, so builds stay small (about 100 MB unpacked on Linux)
@@ -96,6 +99,62 @@ repository and revision: the corresponding source the GPL asks for.
 Pull requests never publish, and nothing is published that wasn't built and tested
 from exactly the commit the tag names.
 
+## The SDK
+
+FFmpeg at the same version and commit, built as static libraries and headers for a
+player to link into one library of its own (libmpv, say), on every platform a player
+runs on. It's LGPL (v3 where OpenSSL is linked, v2.1 elsewhere), configured for
+playback rather than serving: every decoder, demuxer, parser and protocol, the
+platform's hardware decoders, and no programs or libavdevice.
+
+| Slice | Built | Links from the system |
+| --- | --- | --- |
+| `linux-x86_64`, `linux-arm64` | in the server's image (glibc 2.28) | libm, libdl, libpthread, libva and libva-drm (VA-API) |
+| `windows-x86_64` | in the server's image (mingw-w64, UCRT) | Windows' own DLLs |
+| `windows-arm64` | MSYS2 CLANGARM64 | Windows' own DLLs |
+| `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk |
+| `ios-arm64`, `ios-simulator-arm64`, `-x86_64`, `macos-arm64`, `-x86_64` | Xcode | libz and Apple's frameworks |
+
+It also links dav1d and libxml2 (DASH) everywhere, OpenSSL on Linux and Android,
+and zlib and libiconv where the system has none; they're in `lib/` beside FFmpeg's,
+so `pkg-config --static` finds everything. NVDEC comes with FFmpeg's ffnvcodec
+headers on x86_64 Linux and Windows, which load the driver at run time.
+
+`sdk.toml` holds the slices, the toolchains (the NDK, Xcode, deployment targets)
+and what every slice must have, checked against FFmpeg's own `config_components.h`.
+
+### Using an SDK release
+
+SDK releases are tagged `sdk-<ffmpeg version>-r<n>` and never marked latest. Each
+has `manifest.toml` (pin it as you would the server's: URL and sha256 per slice,
+plus the toolchains it was built with), `SHA256SUMS` and a provenance attestation.
+Every archive holds one `ffmpeg-sdk/` directory:
+
+```
+include/                    FFmpeg's headers (and ffnvcodec's, where NVDEC is in)
+lib/*.a, lib/pkgconfig/     FFmpeg's libraries and what they link; the .pc files
+                            are relative to themselves, so unpack it anywhere
+share/ffmpeg-sdk/           config.h and config_components.h (what's enabled),
+                            buildinfo.toml (license, compiler, configure line),
+                            licenses/
+SOURCE.txt                  where every part's source is
+```
+
+```sh
+export PKG_CONFIG_LIBDIR=$PWD/ffmpeg-sdk/lib/pkgconfig
+pkg-config --static --libs libavformat libavcodec   # what to link
+```
+
+**Link with the same toolchain.** Static libraries carry their compiler's
+expectations, so use the NDK, Xcode and MSYS2 environment `manifest.toml` names.
+Linux slices are built with a newer GCC than most hosts', against glibc 2.28; they
+link with the host's GCC on anything newer. Each archive's `buildinfo.toml` records
+exactly what built it.
+
+The SDK's revision moves when what it builds from moves: `sdk/`, `sdk.toml`, the
+FFmpeg commit, the images' toolchains, or the pin of a library it links
+(`scripts/ffb.py sdk-inputs`). A server-only library moving doesn't release one.
+
 ## Changing the build
 
 - **A library's version**: tracked ones update themselves. Run `update.yml` by hand
@@ -108,6 +167,10 @@ from exactly the commit the tag names.
   `zz-final.sh`'s `ffbuild_depends`, and add what you'll use from it to
   `ffmpeg.toml`'s lists. `generate.sh` builds only what `zz-final.sh` reaches.
   `build-macos.sh` compiles the same pins natively, and keeps its list by hand.
+- **The SDK**: `sdk/build.sh` builds a slice, `sdk.toml` lists them and what each
+  must have. A library the SDK links needs its script in `SDK_LIBRARIES` in
+  `scripts/ffb.py`, which also decides its license file and its place in
+  `sdk-inputs`.
 - **To track a library**: add it to `updates.toml` with the regex its release tags
   match. Its pin moves to the newest match on the next run, even if that's older
   than a branch commit it was on.
@@ -127,6 +190,14 @@ macOS: `./build-macos.sh <commit> out/` on an Apple Silicon Mac with Homebrew's
 `nasm cmake meson ninja pkg-config autoconf automake libtool subversion`. It runs on
 Linux too, without VideoToolbox, to test changes to it.
 
+An SDK slice, in a server image or natively (see `sdk/build.sh` for what each needs):
+
+```sh
+sdk/in-image.sh "$(./build-images.sh linux64 | tail -1)" linux-x86_64 out/sdk
+ANDROID_NDK_ROOT=… sdk/build.sh android-arm64-v8a out/sdk    # ios-*, macos-* on a Mac
+sdk/test.sh android-arm64-v8a out/sdk                          # links a program against it
+```
+
 ### Caches
 
 CI builds the images with Docker Buildx against a layer cache in
@@ -140,4 +211,4 @@ safe: anything missing is rebuilt.
 The scripts here are MIT licensed (`LICENSE`). `pipeline/` is derived from
 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), also MIT
 (`pipeline/LICENSE`). The builds themselves are GPL-3.0, with each library under its
-own license.
+own license. The SDK is LGPL (see above), with its libraries' licenses in each archive.

@@ -14,7 +14,21 @@
   ffb.py updates [NAME...]           JSON: tracked components off their newest release
   ffb.py apply NAME                  move NAME's pin to its newest release
 
-`plan` reads GH_TOKEN for the GitHub API and writes GITHUB_OUTPUT when set.
+The SDK (sdk.toml, sdk/) has its own:
+
+  ffb.py sdk-inputs                  hash of everything that decides an SDK build
+  ffb.py sdk-field KEY               a value from sdk.toml, dotted (toolchain.xcode)
+  ffb.py sdk-targets                 JSON: every SDK slice and where it builds
+  ffb.py sdk-stage TARGET STAGE DEPS OUT
+                                     assemble a slice from FFmpeg's install in STAGE
+                                     and the libraries in DEPS it links
+  ffb.py sdk-verify TARGET DIR       fail unless DIR's slice has what TARGET needs
+  ffb.py sdk-source DIR REF          write DIR/SOURCE.txt for a slice
+  ffb.py sdk-manifest TAG REVISION DIR
+  ffb.py sdk-plan
+  ffb.py sdk-notes
+
+`plan` and `sdk-plan` read GH_TOKEN for the GitHub API and write GITHUB_OUTPUT when set.
 """
 
 from __future__ import annotations
@@ -23,6 +37,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -68,22 +83,28 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def inputs() -> str:
+def hash_inputs(names: list[str], tables: dict[str, dict]) -> str:
+    """Files (or directories) by content, and parsed TOML tables by value."""
     entries = []
-    for name in INPUTS:
+    for name in names:
         path = ROOT / name
         files = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
         entries += [(f.relative_to(ROOT).as_posix(), sha256_file(f)) for f in files]
+    for name, table in tables.items():
+        entries.append((name, hashlib.sha256(json.dumps(table, sort_keys=True).encode()).hexdigest()))
+    digest = hashlib.sha256()
+    for path, file_digest in sorted(entries):
+        digest.update(f"{path}\0{file_digest}\n".encode())
+    return digest.hexdigest()
+
+
+def inputs() -> str:
     built = config()
     built.pop("required", None)
     for target in built.get("targets", {}).values():
         for key in FEATURE_LISTS:
             target.pop(key, None)
-    entries.append(("ffmpeg.toml", hashlib.sha256(json.dumps(built, sort_keys=True).encode()).hexdigest()))
-    digest = hashlib.sha256()
-    for path, file_digest in sorted(entries):
-        digest.update(f"{path}\0{file_digest}\n".encode())
-    return digest.hexdigest()
+    return hash_inputs(INPUTS, {"ffmpeg.toml": built})
 
 
 # --- verify -------------------------------------------------------------------
@@ -228,18 +249,20 @@ def github(path: str) -> list:
     return results
 
 
-def plan() -> None:
-    cfg, digest = config(), inputs()
+def plan(marker: str = "inputs", digest: str | None = None, prefix: str | None = None) -> None:
+    """Find the release whose notes end `<marker>: <digest>`, or name the next one."""
+    cfg = config()
+    digest = digest or inputs()
+    prefix = prefix or f"{cfg['version']}-r"
     releases = github("releases?per_page=100")
-    built = next((r for r in releases if f"inputs: {digest}" in (r.get("body") or "").splitlines()), None)
+    built = next((r for r in releases if f"{marker}: {digest}" in (r.get("body") or "").splitlines()), None)
     if built:
         state, tag = "published", built["tag_name"]
     else:
-        prefix = f"{cfg['version']}-r"
         revisions = [int(r["tag_name"][len(prefix):]) for r in releases
                      if r["tag_name"].startswith(prefix) and r["tag_name"][len(prefix):].isdigit()]
         state, tag = "none", f"{prefix}{max(revisions, default=0) + 1}"
-    print(f"==> inputs {digest}: {state} as {tag}")
+    print(f"==> {marker} {digest}: {state} as {tag}")
     outputs = {"inputs": digest, "state": state, "tag": tag, "revision": tag.rsplit("-r", 1)[1]}
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a") as file:
@@ -378,6 +401,270 @@ def apply(name: str) -> None:
     print(json.dumps(update))
 
 
+# --- the SDK ------------------------------------------------------------------
+
+SDK_LISTS = ("decoders", "parsers", "demuxers", "muxers", "encoders", "protocols", "bsfs", "filters", "hwaccels")
+
+# The libraries a slice may link, by the name it's linked as, and the pipeline
+# script that pins each: dav1d, OpenSSL and libxml2 everywhere they're built, and
+# in the images, zlib and the libiconv their libxml2 uses. Anything else a slice
+# links comes from the system (libm, libva, Windows' DLLs, Apple's frameworks).
+SDK_LIBRARIES = {
+    "dav1d": "50-dav1d.sh",
+    "ssl": "25-openssl.sh",
+    "crypto": "25-openssl.sh",
+    "xml2": "25-libxml2.sh",
+    "z": "20-zlib.sh",
+    "iconv": "20-libiconv.sh",
+}
+# Headers only, loading the driver's library at run time.
+SDK_HEADERS = {"ffnvcodec": "50-ffnvcodec.sh"}
+# The license file each pin carries.
+SDK_LICENSES = {
+    "50-dav1d.sh": "COPYING",
+    "25-openssl.sh": "LICENSE.txt",
+    "25-libxml2.sh": "Copyright",
+    "20-zlib.sh": "LICENSE",
+    "20-libiconv.sh": "COPYING.LIB",
+}
+# Libraries the images build that a slice links from the host instead: VA-API's
+# are stubs there that abort when the real library is missing.
+SDK_SYSTEM = {"va", "va-drm", "drm", "pciaccess"}
+
+# What decides an SDK build: sdk/, the images' toolchains, the scripts pinning what
+# it links or compiles against (VA-API's headers), and the FFmpeg commit. Not the
+# rest of the pipeline, so a server-only library moving doesn't release an SDK.
+SDK_INPUTS = [
+    "sdk",
+    "build-images.sh",
+    "pipeline/images",
+    "pipeline/util",
+    "pipeline/download.sh",
+    "pipeline/generate.sh",
+    "pipeline/scripts.d/50-vaapi",
+    # The toolchain and base stages every library builds on.
+    *sorted(p.relative_to(ROOT).as_posix() for p in SCRIPTS.glob("1[05]-*")),
+    *sorted({f"pipeline/scripts.d/{s}" for s in [*SDK_LIBRARIES.values(), *SDK_HEADERS.values()]}),
+]
+
+
+def sdk_config() -> dict:
+    return tomllib.loads((ROOT / "sdk.toml").read_text())
+
+
+def sdk_inputs() -> str:
+    built, cfg = sdk_config(), config()
+    built.pop("required", None)
+    for target in built.get("targets", {}).values():
+        for key in SDK_LISTS:
+            target.pop(key, None)
+    return hash_inputs(SDK_INPUTS, {"sdk.toml": built, "ffmpeg.toml": {"commit": cfg["commit"], "version": cfg["version"]}})
+
+
+def sdk_field(key: str):
+    value = sdk_config()
+    for part in key.split("."):
+        value = value[part]
+    return value
+
+
+def sdk_targets() -> list[dict]:
+    return [{"target": name, **{k: v for k, v in target.items() if k not in SDK_LISTS}}
+            for name, target in sdk_config()["targets"].items()]
+
+
+def script_values(script: str) -> dict[str, str]:
+    return dict(re.findall(r'^SCRIPT_([A-Z0-9]+)="(.*)"$', (SCRIPTS / script).read_text(), re.M))
+
+
+def link_names(pc: Path) -> list[str]:
+    names = []
+    for line in pc.read_text().splitlines():
+        if line.startswith(("Libs:", "Libs.private:")):
+            names += re.findall(r"(?:^|\s)-l(\S+)", line.split(":", 1)[1])
+    return names
+
+
+def fetch_file(repo: str, rev: str, name: str) -> bytes:
+    """One file of a repository at a revision, without checking the rest out."""
+    with tempfile.TemporaryDirectory() as work:
+        git = ["git", "-C", work]
+        subprocess.run(["git", "init", "-q", work], check=True)
+        fetched = subprocess.run(git + ["fetch", "-q", "--depth=1", "--filter=blob:none", repo, rev]).returncode == 0
+        if not fetched:  # a server without partial clone
+            subprocess.run(git + ["fetch", "-q", "--depth=1", repo, rev], check=True)
+        return subprocess.run(git + ["show", f"FETCH_HEAD:{name}"], capture_output=True, check=True).stdout
+
+
+def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
+    """Assemble a slice in OUT: FFmpeg's install from STAGE, the static libraries
+    from DEPS that its pkg-config files link, their licenses, and pkg-config files
+    that find all of it relative to themselves."""
+    stage_dir, deps_dir, out_dir = Path(stage), Path(deps), Path(out)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    (out_dir / "lib" / "pkgconfig").mkdir(parents=True)
+    shutil.copytree(stage_dir / "include", out_dir / "include")
+    shutil.copytree(stage_dir / "share" / "ffmpeg-sdk", out_dir / "share" / "ffmpeg-sdk")
+    for archive in (stage_dir / "lib").glob("*.a"):
+        shutil.copy2(archive, out_dir / "lib")
+    pcs = [shutil.copy2(pc, out_dir / "lib" / "pkgconfig") for pc in (stage_dir / "lib" / "pkgconfig").glob("*.pc")]
+
+    scripts: set[str] = set()
+    for name in sorted({n for pc in pcs for n in link_names(Path(pc))}):
+        archive = deps_dir / "lib" / f"lib{name}.a"
+        if name in SDK_SYSTEM or not archive.is_file():
+            continue
+        if name not in SDK_LIBRARIES:
+            die(f"{target} links lib{name}.a from {deps_dir}, which sdk/ doesn't know the source of")
+        shutil.copy2(archive, out_dir / "lib")
+        scripts.add(SDK_LIBRARIES[name])
+    configured = (out_dir / "share" / "ffmpeg-sdk" / "config.h").read_text()
+    for header, script in SDK_HEADERS.items():
+        if f'--enable-{header}' in configured:
+            shutil.copytree(deps_dir / "include" / header, out_dir / "include" / header)
+            pcs.append(shutil.copy2(deps_dir / "lib" / "pkgconfig" / f"{header}.pc", out_dir / "lib" / "pkgconfig"))
+            scripts.add(script)
+
+    # Every spelling of the build's prefixes (MSYS2 tools write C:/... and /c/...)
+    # becomes the SDK's own, wherever it's unpacked.
+    spellings = [re.escape(str(p)) for p in (stage_dir, deps_dir)] + [r"(?:[A-Za-z]:)?/[^\s:]*/sdk-(?:stage|deps)-prefix"]
+    prefixes = re.compile("|".join(sorted(spellings, key=len, reverse=True)))
+    for pc in map(Path, pcs):
+        text = prefixes.sub("${prefix}", pc.read_text())
+        text = re.sub(r"^prefix=.*$", "prefix=${pcfiledir}/../..", text, count=1, flags=re.M)
+        pc.write_text(text)
+
+    licenses = out_dir / "share" / "ffmpeg-sdk" / "licenses"
+    for script in sorted(scripts):
+        if script not in SDK_LICENSES:
+            continue
+        values = script_values(script)
+        repo = values.get("MIRROR", "") if values.get("MIRROR", "").startswith("https://") else values["REPO"]
+        name = script.removesuffix(".sh").split("-", 1)[1]
+        (licenses / name).write_bytes(fetch_file(repo, values["COMMIT"], SDK_LICENSES[script]))
+
+    # Which pins went in, for SOURCE.txt and the manifest.
+    (out_dir / "share" / "ffmpeg-sdk" / "components.txt").write_text("".join(f"{s}\n" for s in sorted(scripts)))
+    print(f"==> {out_dir}: FFmpeg with {', '.join(sorted(scripts)) or 'nothing else'}")
+
+
+def sdk_verify(target: str, directory: str) -> None:
+    cfg = sdk_config()
+    if target not in cfg["targets"]:
+        die(f"no SDK target {target} (have {', '.join(cfg['targets'])})")
+    share = Path(directory) / "share" / "ffmpeg-sdk"
+    configured = (share / "config.h").read_text() + (share / "config_components.h").read_text()
+    enabled = set(re.findall(r"^#define (CONFIG_\w+) 1$", configured, re.M))
+    missing = []
+    for kind in SDK_LISTS:
+        suffix = kind[:-1].upper()
+        for name in cfg["required"].get(kind, []) + cfg["targets"][target].get(kind, []):
+            if f"CONFIG_{name.upper()}_{suffix}" not in enabled:
+                missing.append(f"{kind[:-1]} {name}")
+    license = tomllib.loads((share / "buildinfo.toml").read_text())["license"]
+    if "CONFIG_GPL" in enabled or "CONFIG_NONFREE" in enabled or not license.startswith("LGPL"):
+        missing.append(f"an LGPL license (it's {license})")
+    for library in ("avcodec", "avformat", "avfilter", "avutil", "swresample", "swscale"):
+        if not (Path(directory) / "lib" / f"lib{library}.a").is_file():
+            missing.append(f"lib{library}.a")
+    if missing:
+        die(f"{directory} lacks {', '.join(missing)}")
+    print(f"==> {directory} has everything {target} needs, under {license}")
+
+
+def sdk_source(directory: str, ref: str) -> None:
+    cfg = config()
+    share = Path(directory) / "share" / "ffmpeg-sdk"
+    lines = ""
+    for script in (share / "components.txt").read_text().split():
+        values = script_values(script)
+        lines += f"  {script.removesuffix('.sh').split('-', 1)[1]:9}  {values['REPO']}  {values['COMMIT']}\n"
+    license = tomllib.loads((share / "buildinfo.toml").read_text())["license"]
+    (Path(directory) / "SOURCE.txt").write_text(f"""\
+The source of the libraries in this directory. FFmpeg is under the {license}
+(share/ffmpeg-sdk/licenses/FFmpeg), and each library under its own license, beside it.
+
+FFmpeg, at the commit it was built from:
+  https://github.com/FFmpeg/FFmpeg/tree/{cfg['commit']}
+
+The scripts that built it, with each library's pin and the options it was built with:
+  https://github.com/{REPO}/tree/{ref}
+
+Every library linked in, at the revision those scripts fetch:
+{lines or "  (none)\n"}""")
+
+
+def sdk_archive_name(tag: str, target: str) -> str:
+    return f"ffmpeg-{tag}-{target}.tar.zst"
+
+
+def sdk_manifest(tag: str, revision: str, directory: str) -> None:
+    cfg, sdk = config(), sdk_config()
+    toolchain = sdk["toolchain"]
+    out = [
+        "# What this SDK release built, for consumers to pin: copy it, and fetch each",
+        "# archive by its url, checking its sha256. Link it with the toolchains below.",
+        f'version = "{cfg["version"]}"',
+        f"revision = {int(revision)}",
+        f'tag = "{tag}"',
+        f'commit = "{cfg["commit"]}"',
+        f'inputs = "{sdk_inputs()}"',
+        f'source = "https://github.com/{REPO}/tree/{tag}"',
+        "",
+        "[toolchain]",
+        *(f"{key} = {json.dumps(value)}" for key, value in toolchain.items()),
+        "",
+    ]
+    for target in sdk["targets"]:
+        archive = Path(directory) / sdk_archive_name(tag, target)
+        if not archive.is_file():
+            die(f"no archive for {target}: {archive}")
+        out += [
+            f"[targets.{target}]",
+            f'url = "https://github.com/{REPO}/releases/download/{tag}/{archive.name}"',
+            f'sha256 = "{sha256_file(archive)}"',
+            "",
+        ]
+    out.append("[components]")
+    out.append(f'"ffmpeg" = "{cfg["commit"]}"')
+    seen = set()
+    for script in [*SDK_LIBRARIES.values(), *SDK_HEADERS.values()]:
+        if script not in seen:
+            seen.add(script)
+            out.append(f'"{script.removesuffix(".sh").split("-", 1)[1]}" = "{script_values(script)["COMMIT"]}"')
+    text = "\n".join(out) + "\n"
+    tomllib.loads(text)
+    (Path(directory) / "manifest.toml").write_text(text)
+
+
+def sdk_plan() -> None:
+    plan("sdk-inputs", sdk_inputs(), f"sdk-{config()['version']}-r")
+
+
+def sdk_notes() -> None:
+    cfg, sdk = config(), sdk_config()
+    toolchain = sdk["toolchain"]
+    rows = [("FFmpeg", f"{cfg['version']} (`{cfg['commit'][:12]}`)")]
+    seen = set()
+    for script in [*SDK_LIBRARIES.values(), *SDK_HEADERS.values()]:
+        if script not in seen:
+            seen.add(script)
+            rev = script_values(script)["COMMIT"]
+            rows.append((script.removesuffix(".sh").split("-", 1)[1], f"`{rev[:12]}`" if re.fullmatch(r"[0-9a-f]{40}", rev) else rev))
+    table = "\n".join(f"| {name} | {version} |" for name, version in rows)
+    print(f"""\
+FFmpeg {cfg['version']} as static LGPL libraries and headers, for players to link into a library of their own: {', '.join(sdk['targets'])}.
+
+Pin `manifest.toml`: it names each archive's URL and sha256, and the toolchains to link with (Android NDK {toolchain['android_ndk']} at API {toolchain['android_api']}, Xcode {toolchain['xcode']} for iOS {toolchain['ios_min']} and macOS {toolchain['macos_min']}, MSYS2 UCRT64 or CLANGARM64 on Windows, glibc 2.28 or newer on Linux). Each archive holds one `ffmpeg-sdk/` directory: `include/`, `lib/` with `pkgconfig/`, `share/ffmpeg-sdk/` (FFmpeg's `config.h` and `config_components.h`, `buildinfo.toml`, licenses) and `SOURCE.txt`.
+
+| Component | Version |
+| --- | --- |
+{table}
+
+sdk-inputs: {sdk_inputs()}""")
+
+
 def main() -> None:
     args = sys.argv[1:]
     match args:
@@ -403,6 +690,24 @@ def main() -> None:
             print(json.dumps(pending(names)))
         case ["apply", name]:
             apply(name)
+        case ["sdk-inputs"]:
+            print(sdk_inputs())
+        case ["sdk-field", key]:
+            print(sdk_field(key))
+        case ["sdk-targets"]:
+            print(json.dumps(sdk_targets()))
+        case ["sdk-stage", target, stage, deps, out]:
+            sdk_stage(target, stage, deps, out)
+        case ["sdk-verify", target, directory]:
+            sdk_verify(target, directory)
+        case ["sdk-source", directory, ref]:
+            sdk_source(directory, ref)
+        case ["sdk-manifest", tag, revision, directory]:
+            sdk_manifest(tag, revision, directory)
+        case ["sdk-plan"]:
+            sdk_plan()
+        case ["sdk-notes"]:
+            sdk_notes()
         case _:
             print(__doc__, file=sys.stderr)
             sys.exit(2)

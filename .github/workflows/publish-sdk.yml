@@ -1,0 +1,66 @@
+# SPDX-License-Identifier: MIT
+#
+# Publishes what build-sdk.yml built in this run, from commit REF, as the next SDK
+# release of its FFmpeg version (sdk-<version>-r<n>): the archives, manifest.toml,
+# SHA256SUMS and a provenance attestation. Callers run it in one never-cancelled
+# concurrency group, so the revision is picked with no other SDK publishing, and
+# nothing stops it partway. It never becomes the repository's latest release, which
+# stays the server builds'.
+
+name: publish-sdk
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REF: ${{ inputs.ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      # Another run may have published these inputs while this one built.
+      - id: plan
+        run: python3 scripts/ffb.py sdk-plan
+      - if: steps.plan.outputs.state == 'none'
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: sdk-*
+          merge-multiple: true
+      - if: steps.plan.outputs.state == 'none'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          for archive in dist/ffmpeg-sdk-*; do
+            mv "$archive" "dist/ffmpeg-$TAG-${archive#dist/ffmpeg-sdk-}"
+          done
+          python3 scripts/ffb.py sdk-manifest "$TAG" "${TAG##*-r}" dist
+          (cd dist && sha256sum -- ffmpeg-* manifest.toml >SHA256SUMS)
+      - if: steps.plan.outputs.state == 'none'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/ffmpeg-*
+      - name: Release
+        if: steps.plan.outputs.state == 'none'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          python3 scripts/ffb.py sdk-notes >"$RUNNER_TEMP/notes.md"
+          version=${TAG#sdk-}
+          gh release create "$TAG" dist/* --target "$REF" --title "FFmpeg SDK ${version%-r*}, build ${TAG##*-r}" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest=false

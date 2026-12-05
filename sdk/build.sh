@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Builds one slice of the FFmpeg SDK: FFmpeg's static libraries and headers, LGPL,
+# configured for playback, with the static libraries they link beside them.
+#
+# Inside a server image (sdk/in-image.sh runs it there), every library is already
+# built in $FFBUILD_PREFIX and the image's cross-toolchain is in the environment.
+# Elsewhere it builds what FFmpeg links itself, from the commits pinned in
+# pipeline/scripts.d, with the toolchain sdk.toml names:
+#
+#   android-*   ANDROID_NDK_ROOT: the NDK sdk.toml names; on a Linux x86_64 host
+#   ios-*, macos-*   Xcode, on macOS
+#   windows-arm64    an MSYS2 CLANGARM64 shell
+#
+# Needs git, python3 (3.11+), make, pkg-config, meson, ninja and cmake, plus nasm
+# for x86 and perl for OpenSSL. Usage: build.sh TARGET OUT
+
+set -euo pipefail
+
+target=$1
+out=$(mkdir -p "$2" && cd "$2" && pwd)
+here=$(cd "$(dirname "$0")/.." && pwd)
+ffb() { python3 "$here/scripts/ffb.py" "$@"; }
+scripts=$here/pipeline/scripts.d
+work=${FFBUILD_WORK:-$(mktemp -d)}
+mkdir -p "$work"
+work=$(cd "$work" && pwd)
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+stage=$work/sdk-stage-prefix
+rm -rf "$stage"
+
+toolchain() { ffb sdk-field "toolchain.$1"; }
+die() {
+  echo "sdk/build.sh: $*" >&2
+  exit 1
+}
+
+# --- toolchains -----------------------------------------------------------------
+
+cflags=() ldflags=() configure=() cross_cpu='' cross_system=''
+
+case $target in
+linux-* | windows-x86_64)
+  [ -n "${FFBUILD_PREFIX:-}" ] || die "$target builds in its server image: sdk/in-image.sh"
+  deps=$FFBUILD_PREFIX
+  # The image's flags: its libc floor, PIC, and hardening. FFmpeg doesn't read
+  # CFLAGS from the environment.
+  # shellcheck disable=SC2153 # the image sets CFLAGS and LDFLAGS
+  read -ra cflags <<<"$CFLAGS"
+  # shellcheck disable=SC2153
+  read -ra ldflags <<<"$LDFLAGS"
+  read -ra configure <<<"$FFBUILD_TARGET_FLAGS"
+  configure+=(--cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM")
+  ;;
+
+android-*)
+  [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ] || die "$target builds on Linux x86_64"
+  ndk=${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}
+  [ -f "$ndk/source.properties" ] || die "set ANDROID_NDK_ROOT to NDK $(toolchain android_ndk)"
+  got=$(sed -n 's/^Pkg\.Revision *= *//p' "$ndk/source.properties")
+  [ "$got" = "$(toolchain android_ndk)" ] || die "NDK $got, sdk.toml says $(toolchain android_ndk)"
+  api=$(toolchain android_api)
+  case $target in
+  android-arm64-v8a) triple=aarch64-linux-android arch=aarch64 abi=arm64-v8a openssl=android-arm64 ;;
+  android-armeabi-v7a) triple=armv7a-linux-androideabi arch=arm abi=armeabi-v7a openssl=android-arm ;;
+  android-x86) triple=i686-linux-android arch=x86 abi=x86 openssl=android-x86 ;;
+  android-x86_64) triple=x86_64-linux-android arch=x86_64 abi=x86_64 openssl=android-x86_64 ;;
+  *) die "unknown target $target" ;;
+  esac
+  bin=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
+  CC=$bin/$triple$api-clang CXX=$bin/$triple$api-clang++
+  AR=$bin/llvm-ar RANLIB=$bin/llvm-ranlib NM=$bin/llvm-nm STRIP=$bin/llvm-strip
+  cflags=(-fPIC)
+  cross_system=android cross_cpu=$arch
+  cmake_toolchain=(-DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake"
+    -DANDROID_ABI="$abi" -DANDROID_PLATFORM="android-$api" -DANDROID_STL=none)
+  configure=(--target-os=android --arch="$arch" --enable-cross-compile
+    --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM -g" --strip="$STRIP")
+  ;;
+
+ios-* | macos-*)
+  [ "$(uname -s)" = Darwin ] || die "$target builds on macOS"
+  case $target in
+  ios-arm64) sdk=iphoneos arch=arm64 min=$(toolchain ios_min) os=ios ;;
+  ios-simulator-arm64) sdk=iphonesimulator arch=arm64 min=$(toolchain ios_min) os=ios suffix=-simulator ;;
+  ios-simulator-x86_64) sdk=iphonesimulator arch=x86_64 min=$(toolchain ios_min) os=ios suffix=-simulator ;;
+  macos-arm64) sdk=macosx arch=arm64 min=$(toolchain macos_min) os=macos ;;
+  macos-x86_64) sdk=macosx arch=x86_64 min=$(toolchain macos_min) os=macos ;;
+  *) die "unknown target $target" ;;
+  esac
+  xcode=$(xcodebuild -version | sed -n 's/^Xcode //p')
+  [ "$xcode" = "$(toolchain xcode)" ] || die "Xcode $xcode, sdk.toml says $(toolchain xcode)"
+  sysroot=$(xcrun --sdk "$sdk" --show-sdk-path)
+  CC=$(xcrun --sdk "$sdk" --find clang) CXX=$(xcrun --sdk "$sdk" --find clang++)
+  AR=$(xcrun --sdk "$sdk" --find ar) RANLIB=$(xcrun --sdk "$sdk" --find ranlib)
+  NM=$(xcrun --sdk "$sdk" --find nm) STRIP=$(xcrun --sdk "$sdk" --find strip)
+  apple_target=$arch-apple-$os$min${suffix:-}
+  cflags=(-target "$apple_target" -isysroot "$sysroot")
+  ldflags=("${cflags[@]}")
+  ffarch=$arch
+  [ "$arch" != arm64 ] || ffarch=aarch64
+  cross_system=darwin cross_cpu=$ffarch
+  cmake_toolchain=(-DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES="$arch"
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$min")
+  [ "$os" != ios ] || cmake_toolchain+=(-DCMAKE_SYSTEM_NAME=iOS)
+  configure=(--target-os=darwin --arch="$ffarch" --enable-cross-compile --sysroot="$sysroot"
+    --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM" --strip="$STRIP")
+  ;;
+
+windows-arm64)
+  [ "${MSYSTEM:-}" = CLANGARM64 ] || die "$target builds in an MSYS2 CLANGARM64 shell"
+  CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib NM=llvm-nm STRIP=llvm-strip
+  # libxml2 is static: its headers mustn't ask for a DLL's imports.
+  cflags=(-DLIBXML_STATIC)
+  cmake_toolchain=()
+  configure=(--target-os=mingw32 --arch=aarch64 --toolchain=llvm
+    --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM" --strip="$STRIP")
+  ;;
+
+*) die "unknown target $target" ;;
+esac
+
+# --- dependencies, when not in an image -------------------------------------------
+
+pinned() {
+  sed -n "s/^$2=\"\(.*\)\"$/\1/p" "$scripts/$1.sh" | head -1
+}
+
+# Fetches a pipeline script's pinned revision into $work/src/<name> and enters it.
+enter() {
+  local name=$1 script=$2 repo rev
+  repo=$(pinned "$script" SCRIPT_REPO)
+  rev=$(pinned "$script" SCRIPT_COMMIT)
+  mkdir -p "$work/src"
+  cd "$work/src"
+  if [ ! -d "$name/.git" ]; then
+    git init --quiet "$name"
+    git -C "$name" fetch --quiet --depth=1 "$repo" "$rev"
+    git -C "$name" checkout --quiet FETCH_HEAD
+  fi
+  cd "$name"
+  echo "==> $name $rev"
+}
+
+meson_array() {
+  local item sep=''
+  printf '['
+  for item in "$@"; do printf "%s'%s'" "$sep" "$item" && sep=', '; done
+  printf ']'
+}
+
+cross_file() {
+  local file=$work/cross.ini
+  cat >"$file" <<INI
+[binaries]
+c = $(meson_array "$CC")
+cpp = $(meson_array "$CXX")
+ar = $(meson_array "$AR")
+strip = $(meson_array "$STRIP")
+pkg-config = 'pkg-config'
+
+[host_machine]
+system = '$cross_system'
+cpu_family = '$cross_cpu'
+cpu = '$cross_cpu'
+endian = 'little'
+
+[properties]
+needs_exe_wrapper = true
+
+[built-in options]
+c_args = $(meson_array "${cflags[@]}")
+c_link_args = $(meson_array "${ldflags[@]}")
+cpp_args = $(meson_array "${cflags[@]}")
+cpp_link_args = $(meson_array "${ldflags[@]}")
+INI
+  echo "$file"
+}
+
+build_deps() {
+  local prefix=$1 meson_cross=()
+  [ -z "$cross_system" ] || meson_cross=(--cross-file "$(cross_file)")
+
+  enter dav1d 50-dav1d
+  rm -rf build
+  meson setup build --prefix="$prefix" --libdir=lib --buildtype=release --default-library=static \
+    -Db_staticpic=true -Denable_tools=false -Denable_tests=false ${meson_cross[@]+"${meson_cross[@]}"}
+  ninja -C build -j"$jobs" install
+
+  # Without iconv, lzma or zlib: DASH manifests are UTF-8, and nothing more is
+  # parsed with it.
+  enter libxml2 25-libxml2
+  rm -rf build
+  cmake -G Ninja -S . -B build -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_C_COMPILER="$CC" -DCMAKE_AR="$AR" -DCMAKE_RANLIB="$RANLIB" \
+    -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_ICONV=OFF -DLIBXML2_WITH_ICU=OFF -DLIBXML2_WITH_LZMA=OFF \
+    -DLIBXML2_WITH_ZLIB=OFF -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_PROGRAMS=OFF -DLIBXML2_WITH_DOCS=OFF \
+    ${cmake_toolchain[@]+"${cmake_toolchain[@]}"}
+  ninja -C build -j"$jobs" install
+
+  case $target in
+  windows-*)
+    # zlib comes with the system everywhere else.
+    enter zlib 20-zlib
+    CC=$CC AR=$AR RANLIB=$RANLIB ./configure --prefix="$prefix" --static
+    make -j"$jobs" install
+    ;;
+  android-*)
+    enter openssl 25-openssl
+    (
+      export PATH="$bin:$PATH" ANDROID_NDK_ROOT="$ndk"
+      ./Configure "$openssl" -D__ANDROID_API__="$api" --prefix="$prefix" --libdir=lib \
+        --openssldir=/system/etc/security no-shared no-module no-tests no-apps no-legacy no-docs
+      make -j"$jobs" build_libs
+      make install_dev
+    )
+    ;;
+  esac
+}
+
+if [ -n "${FFBUILD_PREFIX:-}" ]; then
+  deps=$FFBUILD_PREFIX
+else
+  deps=$work/sdk-deps-prefix
+  build_deps "$deps"
+  export PKG_CONFIG_LIBDIR=$deps/lib/pkgconfig
+fi
+
+# --- FFmpeg -----------------------------------------------------------------------
+
+features=(--enable-network --enable-zlib --enable-libdav1d --enable-libxml2)
+case $target in
+linux-*)
+  features+=(--enable-openssl --enable-version3 --enable-vaapi)
+  [ "$target" != linux-x86_64 ] || features+=(--enable-ffnvcodec --enable-nvdec)
+  ;;
+windows-x86_64) features+=(--enable-schannel --enable-d3d11va --enable-dxva2 --enable-ffnvcodec --enable-nvdec) ;;
+windows-arm64) features+=(--enable-schannel --enable-d3d11va --enable-dxva2) ;;
+android-*)
+  features+=(--enable-openssl --enable-version3 --enable-jni --enable-mediacodec)
+  # i386 assembly leaves text relocations in a shared library.
+  [ "$target" != android-x86 ] || features+=(--disable-asm)
+  ;;
+ios-* | macos-*) features+=(--enable-securetransport --enable-videotoolbox) ;;
+esac
+
+commit=$(ffb field commit)
+echo "==> ffmpeg $commit"
+mkdir -p "$work/src"
+cd "$work/src"
+if [ ! -d ffmpeg/.git ]; then
+  git init --quiet ffmpeg
+  git -C ffmpeg fetch --quiet --depth=1 https://github.com/FFmpeg/FFmpeg.git "$commit"
+  git -C ffmpeg checkout --quiet FETCH_HEAD
+fi
+cd ffmpeg
+ffb field version >VERSION
+rm -rf "$work/ffbuild" && mkdir "$work/ffbuild" && cd "$work/ffbuild"
+
+# Only what's asked for: --disable-autodetect keeps a library the host happens to
+# have out of the build.
+"$work/src/ffmpeg/configure" --prefix="$stage" --libdir="$stage/lib" --pkg-config-flags=--static \
+  --enable-static --disable-shared --enable-pic --disable-gpl --disable-nonfree \
+  --disable-autodetect --disable-programs --disable-avdevice --disable-doc --disable-debug \
+  --extra-cflags="${cflags[*]}" --extra-cxxflags="${cflags[*]}" --extra-objcflags="${cflags[*]}" \
+  --extra-ldflags="${ldflags[*]}" "${configure[@]}" "${features[@]}" >/dev/null ||
+  {
+    tail -40 ffbuild/config.log >&2
+    die "FFmpeg's configure failed"
+  }
+make -j"$jobs" >/dev/null
+make install >/dev/null
+
+# What consumers can ask of the build, and what sdk-verify reads.
+mkdir -p "$stage/share/ffmpeg-sdk/licenses"
+cp config.h config_components.h "$stage/share/ffmpeg-sdk/"
+license=$(sed -n 's/^#define FFMPEG_LICENSE "\(.*\)"$/\1/p' config.h)
+case $license in
+LGPL*) ;;
+*) die "FFmpeg's license is $license" ;;
+esac
+case $license in
+*3*) cp "$work/src/ffmpeg/COPYING.LGPLv3" "$stage/share/ffmpeg-sdk/licenses/FFmpeg" ;;
+*) cp "$work/src/ffmpeg/COPYING.LGPLv2.1" "$stage/share/ffmpeg-sdk/licenses/FFmpeg" ;;
+esac
+
+{
+  echo "target = \"$target\""
+  echo "license = \"$license\""
+  echo "cc = \"$("$CC" --version 2>/dev/null | head -1 | sed 's/"/\\"/g')\""
+  case $target in
+  android-*) echo "android_ndk = \"$got\"" && echo "android_api = $api" ;;
+  ios-* | macos-*) echo "xcode = \"$xcode\"" && echo "min_os = \"$min\"" && echo "apple_target = \"$apple_target\"" ;;
+  linux-*) echo "glibc = \"2.28\"" ;;
+  esac
+  case $target in windows-*) echo 'crt = "ucrt"' ;; esac
+  echo "configure = \"$(sed -n 's/^#define FFMPEG_CONFIGURATION "\(.*\)"$/\1/p' config.h | sed 's/"/\\"/g')\""
+} >"$stage/share/ffmpeg-sdk/buildinfo.toml"
+
+ffb sdk-stage "$target" "$stage" "$deps" "$out"
+ffb sdk-verify "$target" "$out"

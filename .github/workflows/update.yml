@@ -8,8 +8,9 @@
 #           in which case the branch goes and the next run starts again
 #   review  a pull request waits for a person; merging it publishes (release.yml)
 #
-# A failing build keeps its branch, so that version isn't tried again, and opens an
-# issue. Delete the branch to retry it.
+# An update that changes what the SDK builds from (`scripts/ffb.py sdk-inputs`)
+# builds and publishes it too. A failing build keeps its branch, so that version
+# isn't tried again, and opens an issue. Delete the branch to retry it.
 
 name: update
 
@@ -42,6 +43,7 @@ jobs:
       branch: ${{ steps.pick.outputs.branch }}
       base: ${{ steps.pick.outputs.base }}
       sha: ${{ steps.pick.outputs.sha }}
+      sdk: ${{ steps.pick.outputs.sdk }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -65,6 +67,7 @@ jobs:
           to=$(jq -r .to <<<"$update")
           branch="update/$name-$to"
           base=$(git rev-parse HEAD)
+          sdk_before=$(python3 scripts/ffb.py sdk-inputs)
           python3 scripts/ffb.py apply "$name"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -78,6 +81,7 @@ jobs:
             echo "branch=$branch"
             echo "base=$base"
             echo "sha=$(git rev-parse HEAD)"
+            [ "$(python3 scripts/ffb.py sdk-inputs)" = "$sdk_before" ] && echo sdk=false || echo sdk=true
           } >>"$GITHUB_OUTPUT"
           echo "$name: $from → $to on $branch" >>"$GITHUB_STEP_SUMMARY"
 
@@ -91,11 +95,21 @@ jobs:
     with:
       ref: ${{ needs.find.outputs.sha }}
 
+  build-sdk:
+    needs: find
+    if: needs.find.outputs.sdk == 'true'
+    uses: ./.github/workflows/build-sdk.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      ref: ${{ needs.find.outputs.sha }}
+
   # auto: main takes the commit only if it hasn't moved, so what's published is
   # exactly what was built.
   merge:
-    needs: [find, build]
-    if: needs.find.outputs.mode == 'auto'
+    needs: [find, build, build-sdk]
+    if: always() && needs.find.outputs.mode == 'auto' && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-sdk.result)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -130,9 +144,23 @@ jobs:
     with:
       ref: ${{ needs.find.outputs.sha }}
 
+  publish-sdk:
+    needs: [find, merge]
+    if: needs.find.outputs.sdk == 'true'
+    concurrency:
+      group: release-publish-sdk
+      cancel-in-progress: false
+    uses: ./.github/workflows/publish-sdk.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      ref: ${{ needs.find.outputs.sha }}
+
   review:
-    needs: [find, build]
-    if: needs.find.outputs.mode == 'review'
+    needs: [find, build, build-sdk]
+    if: always() && needs.find.outputs.mode == 'review' && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-sdk.result)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,8 +183,8 @@ jobs:
           )"
 
   failed:
-    needs: [find, build]
-    if: always() && needs.build.result == 'failure'
+    needs: [find, build, build-sdk]
+    if: always() && (needs.build.result == 'failure' || needs.build-sdk.result == 'failure')
     runs-on: ubuntu-latest
     permissions:
       issues: write

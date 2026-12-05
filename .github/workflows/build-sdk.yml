@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: MIT
+#
+# Builds every SDK slice (sdk.toml) and links a test program against each with the
+# toolchain a consumer would use, leaving one archive per slice as an artifact
+# (sdk-<target>, not ffmpeg-*, which the server publish takes). Pull requests run it as a check; the release and update
+# workflows call it, then publish what it built with publish-sdk.yml.
+
+name: build-sdk
+
+on:
+  pull_request:
+    paths:
+      - ffmpeg.toml
+      - sdk.toml
+      - sdk/**
+      - build-images.sh
+      - pipeline/**
+      - scripts/ffb.py
+      - .github/workflows/build-sdk.yml
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-sdk-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REF: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.targets.outputs.build }}
+      test: ${{ steps.targets.outputs.test }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - id: targets
+        run: |
+          python3 scripts/ffb.py sdk-targets >"$RUNNER_TEMP/targets.json"
+          echo "build=$(jq -c . "$RUNNER_TEMP/targets.json")" >>"$GITHUB_OUTPUT"
+          echo "test=$(jq -c '[.[] | select(.test_runner)]' "$RUNNER_TEMP/targets.json")" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: targets
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.build) }}
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    # A cold dependency image is most of an image slice; GitHub stops a job at six hours.
+    timeout-minutes: 350
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TARGET: ${{ matrix.target }}
+      OUT: ${{ github.workspace }}/out/ffmpeg-sdk
+      # Forks can read the layer cache but not write it.
+      FFBUILD_PUSH: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) && '1' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
+        with:
+          ref: ${{ env.REF }}
+
+      # Slices built in a server image.
+      - name: Free disk space
+        if: matrix.pipeline
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - if: matrix.pipeline
+        uses: docker/setup-buildx-action@v4
+      - if: matrix.pipeline
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Restore source downloads
+        if: matrix.pipeline
+        uses: actions/cache@v4
+        with:
+          path: pipeline/.cache/downloads
+          key: downloads-${{ hashFiles('pipeline/scripts.d/**') }}
+          restore-keys: downloads-
+      - name: Build in the server image
+        if: matrix.pipeline
+        run: |
+          export FFBUILD_REGISTRY="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image=$(./build-images.sh "${{ matrix.pipeline }}" | tail -1)
+          FFBUILD_ENGINE=docker sdk/in-image.sh "$image" "$TARGET" "$OUT"
+
+      # Slices built natively.
+      - name: Install Meson
+        if: ${{ !matrix.pipeline && runner.os != 'Windows' }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/meson"
+          "$RUNNER_TEMP/meson/bin/python" -m pip install --quiet "meson==$(python3 scripts/ffb.py sdk-field toolchain.meson)" ninja
+          echo "$RUNNER_TEMP/meson/bin" >>"$GITHUB_PATH"
+      - name: Install the Android NDK
+        if: startsWith(matrix.target, 'android-')
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends nasm pkgconf
+          ndk=$(python3 scripts/ffb.py sdk-field toolchain.android_ndk)
+          sdkmanager --install "ndk;$ndk" >/dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/$ndk" >>"$GITHUB_ENV"
+      - name: Select Xcode
+        if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select --switch "/Applications/Xcode_$(python3 scripts/ffb.py sdk-field toolchain.xcode).app/Contents/Developer"
+          brew install --quiet nasm pkgconf
+      - name: Build natively
+        if: ${{ !matrix.pipeline && runner.os != 'Windows' }}
+        run: |
+          sdk/build.sh "$TARGET" "$OUT"
+          # Linking is all a slice without a test runner gets.
+          if [ -z "${{ matrix.test_runner }}" ]; then
+            sdk/test.sh "$TARGET" "$OUT" --link-only
+          fi
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: true
+          install: git make diffutils zstd
+          pacboy: clang:p llvm:p lld:p python:p meson:p ninja:p cmake:p pkgconf:p
+      - name: Build natively
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          sdk/build.sh "$TARGET" out/ffmpeg-sdk
+
+      - name: Package
+        if: runner.os != 'Windows'
+        run: sdk/package.sh "$TARGET" out/ffmpeg-sdk "$REF" dist
+      - name: Package
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: sdk/package.sh "$TARGET" out/ffmpeg-sdk "$REF" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdk-${{ matrix.target }}
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  # Each runnable slice, linked by the toolchain a consumer would use and run.
+  test:
+    needs: [targets, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.test) }}
+    name: test ${{ matrix.target }}
+    runs-on: ${{ matrix.test_runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdk-${{ matrix.target }}
+          path: dist
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc pkgconf libva-dev zstd
+      - if: runner.os == 'macOS'
+        run: |
+          sudo xcode-select --switch "/Applications/Xcode_$(python3 scripts/ffb.py sdk-field toolchain.xcode).app/Contents/Developer"
+          brew install --quiet pkgconf
+      - if: runner.os != 'Windows'
+        run: |
+          zstd -dc dist/*.tar.zst | tar -xf - -C dist
+          sdk/test.sh "$TARGET" dist/ffmpeg-sdk
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.target == 'windows-arm64' && 'CLANGARM64' || 'UCRT64' }}
+          install: zstd tar
+          pacboy: ${{ matrix.target == 'windows-arm64' && 'clang:p' || 'gcc:p' }} python:p pkgconf:p
+      - if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          CC: ${{ matrix.target == 'windows-arm64' && 'clang' || 'gcc' }}
+        run: |
+          set -euo pipefail
+          zstd -dc dist/*.tar.zst | tar -xf - -C dist
+          sdk/test.sh "$TARGET" dist/ffmpeg-sdk
