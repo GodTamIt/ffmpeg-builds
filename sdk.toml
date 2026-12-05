@@ -12,7 +12,8 @@
 [toolchain]
 android_ndk = "28.2.13676358"
 android_api = 23
-xcode = "16.4"
+# 26: SpatialAudioBridge, which libmpv-builds links on iOS, needs the iOS 26 SDK.
+xcode = "26.3"
 ios_min = "15.0"
 macos_min = "11.0"
 meson = "1.11.0"
