@@ -41,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.request
 from pathlib import Path
@@ -485,15 +486,20 @@ def link_names(pc: Path) -> list[str]:
     return names
 
 
-def fetch_file(repo: str, rev: str, name: str) -> bytes:
-    """One file of a repository at a revision, without checking the rest out."""
-    with tempfile.TemporaryDirectory() as work:
-        git = ["git", "-C", work]
-        subprocess.run(["git", "init", "-q", work], check=True)
-        fetched = subprocess.run(git + ["fetch", "-q", "--depth=1", "--filter=blob:none", repo, rev]).returncode == 0
-        if not fetched:  # a server without partial clone
-            subprocess.run(git + ["fetch", "-q", "--depth=1", repo, rev], check=True)
-        return subprocess.run(git + ["show", f"FETCH_HEAD:{name}"], capture_output=True, check=True).stdout
+def fetch_file(repos: list[str], rev: str, name: str) -> bytes:
+    """One file of a repository at a revision, without checking the rest out, from
+    the first of its mirrors that answers. Savannah, for one, has bad hours."""
+    for attempt in range(3):
+        for repo in repos:
+            with tempfile.TemporaryDirectory() as work:
+                git = ["git", "-C", work]
+                subprocess.run(["git", "init", "-q", work], check=True)
+                # Partial clone first, then a plain one for a server without it.
+                for flags in (["--filter=blob:none"], []):
+                    if subprocess.run(git + ["fetch", "-q", "--depth=1", *flags, repo, rev]).returncode == 0:
+                        return subprocess.run(git + ["show", f"FETCH_HEAD:{name}"], capture_output=True, check=True).stdout
+        time.sleep(30 * (attempt + 1))
+    die(f"couldn't fetch {name} at {rev} from {', '.join(repos)}")
 
 
 def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
@@ -540,9 +546,9 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
         if script not in SDK_LICENSES:
             continue
         values = script_values(script)
-        repo = values.get("MIRROR", "") if values.get("MIRROR", "").startswith("https://") else values["REPO"]
+        repos = [values["REPO"], *([values["MIRROR"]] if "MIRROR" in values else [])]
         name = script.removesuffix(".sh").split("-", 1)[1]
-        (licenses / name).write_bytes(fetch_file(repo, values["COMMIT"], SDK_LICENSES[script]))
+        (licenses / name).write_bytes(fetch_file(repos, values["COMMIT"], SDK_LICENSES[script]))
 
     # Which pins went in, for SOURCE.txt and the manifest.
     (out_dir / "share" / "ffmpeg-sdk" / "components.txt").write_text("".join(f"{s}\n" for s in sorted(scripts)))

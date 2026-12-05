@@ -15,10 +15,12 @@ engine=${FFBUILD_ENGINE:-$(command -v podman || command -v docker)}
 "$engine" run --rm -i -v "$here":/repo:ro -v "$(realpath "$out")":/out "$image" bash -s "$target" <<'BUILD'
 set -euo pipefail
 status=0
+# Output belongs to whoever owns the mount, however the engine maps users. Read it
+# first: copying a directory's contents with -a gives the mount its owner too.
+owner=$(stat -c %u:%g /out)
 FFBUILD_WORK=/tmp/sdk /repo/sdk/build.sh "$1" /tmp/sdk-out || status=$?
 # Even a slice that fails its checks, to see why.
 [ ! -d /tmp/sdk-out ] || cp -a /tmp/sdk-out/. /out/
-# Output belongs to whoever owns the mount, however the engine maps users.
-chown -R --reference=/out /out
+chown -R "$owner" /out
 exit "$status"
 BUILD
