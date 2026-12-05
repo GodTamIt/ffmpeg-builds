@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //
 // Links every library of an SDK slice statically, as a consumer would, and when
-// run, checks the build is LGPL and finds what playback needs at run time.
+// run, checks the build is LGPL, finds what playback needs, and reads through
+// FFmpeg's I/O.
 
 #include <stdio.h>
 #include <string.h>
@@ -69,6 +70,21 @@ int main(void) {
     }
     swr_free(&swr);
     sws_freeContext(sws);
+
+    // Through FFmpeg's I/O, as every network stream goes: a slice linked wrong
+    // can fail here, as one did over a GOT relocation (sdk/build.sh).
+    // data: can't seek, so its size takes a call through the context's seek callback.
+    AVIOContext *io = NULL;
+    char text[6] = {0};
+    int64_t size = 0;
+    if (avio_open2(&io, "data:text/plain;base64,aGVsbG8gd29ybGQ=", AVIO_FLAG_READ, NULL, NULL) < 0 ||
+        ((size = avio_size(io)) != 11 && size != AVERROR(ENOSYS)) ||
+        avio_read(io, (unsigned char *)text, 5) != 5 || avio_seek(io, 6, SEEK_SET) != 6 ||
+        avio_read(io, (unsigned char *)text, 5) != 5 || strcmp(text, "world")) {
+        printf("can't read a data: URL\n");
+        failed = 1;
+    }
+    avio_closep(&io);
     printf("%s\n", failed ? "FAILED" : "ok");
     return failed;
 }

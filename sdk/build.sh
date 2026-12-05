@@ -4,10 +4,11 @@
 # Builds one slice of the FFmpeg SDK: FFmpeg's static libraries and headers, LGPL,
 # configured for playback, with the static libraries they link beside them.
 #
-# Inside a server image (sdk/in-image.sh runs it there), every library is already
-# built in $FFBUILD_PREFIX and the image's cross-toolchain is in the environment.
-# Elsewhere it builds what FFmpeg links itself, from the commits pinned in
-# pipeline/scripts.d, with the toolchain sdk.toml names:
+# Linux and Windows x86_64 slices build in their server image (sdk/in-image.sh
+# runs it there), with its cross-toolchain and libc floor; Windows takes the
+# libraries the image already built, and Linux builds its own (see below). The
+# rest build natively. Libraries are built from the commits pipeline/scripts.d
+# pins, with the toolchain sdk.toml names:
 #
 #   android-*   ANDROID_NDK_ROOT: the NDK sdk.toml names; on a Linux x86_64 host
 #   ios-*, macos-*   Xcode, on macOS
@@ -43,7 +44,6 @@ cflags=() ldflags=() configure=() cross_cpu='' cross_system=''
 case $target in
 linux-* | windows-x86_64)
   [ -n "${FFBUILD_PREFIX:-}" ] || die "$target builds in its server image: sdk/in-image.sh"
-  deps=$FFBUILD_PREFIX
   # The image's flags: its libc floor, PIC, and hardening. FFmpeg doesn't read
   # CFLAGS from the environment.
   # shellcheck disable=SC2153 # the image sets CFLAGS and LDFLAGS
@@ -52,6 +52,27 @@ linux-* | windows-x86_64)
   read -ra ldflags <<<"$LDFLAGS"
   read -ra configure <<<"$FFBUILD_TARGET_FLAGS"
   configure+=(--cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM")
+  if [[ $target == linux-* ]]; then
+    # Linux slices take only the image's compiler and glibc 2.28 sysroot, and
+    # build every library they link (build_deps), with a flag the image's own
+    # libraries lack. The image's binutils lets x86_64 code relax a GOT load in
+    # a push, which an older linker (Ubuntu 24.04's 2.42) takes for a call: the
+    # program it links calls the function whose address it meant to pass.
+    # Without relaxable relocations, any linker links what the compiler wrote.
+    image_flags=("${cflags[@]}") && cflags=()
+    for flag in "${image_flags[@]}"; do [ "$flag" = "-I$FFBUILD_PREFIX/include" ] || cflags+=("$flag"); done
+    image_flags=("${ldflags[@]}") && ldflags=()
+    for flag in "${image_flags[@]}"; do [ "$flag" = "-L$FFBUILD_PREFIX/lib" ] || ldflags+=("$flag"); done
+    cross_system=linux
+    case $target in
+    linux-x86_64) cross_cpu=x86_64 openssl=linux-x86_64 cflags+=("-Wa,-mrelax-relocations=no") ;;
+    linux-arm64) cross_cpu=aarch64 openssl=linux-aarch64 ;;
+    esac
+    STRIP=${FFBUILD_CROSS_PREFIX}strip
+    cmake_toolchain=(-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$cross_cpu")
+    # FFmpeg's configure, CMake and OpenSSL read these too.
+    export CFLAGS="${cflags[*]}" CXXFLAGS="${cflags[*]}" LDFLAGS="${ldflags[*]}"
+  fi
   ;;
 
 android-*)
@@ -209,13 +230,16 @@ build_deps() {
     ${cmake_toolchain[@]+"${cmake_toolchain[@]}"}
   ninja -C build -j"$jobs" install
 
+  # zlib comes with the system on Android and Apple platforms.
   case $target in
-  windows-*)
-    # zlib comes with the system everywhere else.
+  windows-* | linux-*)
     enter zlib 20-zlib
     CC=$CC AR=$AR RANLIB=$RANLIB ./configure --prefix="$prefix" --static
     make -j"$jobs" install
     ;;
+  esac
+
+  case $target in
   android-*)
     enter openssl 25-openssl
     (
@@ -226,10 +250,23 @@ build_deps() {
       make install_dev
     )
     ;;
+  linux-*)
+    # Where Debian, Ubuntu and their kin keep certificates.
+    enter openssl 25-openssl
+    CC=$CC AR=$AR RANLIB=$RANLIB ./Configure "$openssl" --prefix="$prefix" --libdir=lib \
+      --openssldir=/etc/ssl no-shared no-module no-tests no-apps no-legacy no-docs
+    make -j"$jobs" build_libs
+    make install_dev
+    ;;
   esac
+
+  if [ "$target" = linux-x86_64 ]; then
+    enter ffnvcodec 50-ffnvcodec
+    make PREFIX="$prefix" install
+  fi
 }
 
-if [ -n "${FFBUILD_PREFIX:-}" ]; then
+if [ "$target" = windows-x86_64 ]; then
   deps=$FFBUILD_PREFIX
 else
   deps=$work/sdk-deps-prefix
@@ -246,15 +283,25 @@ if [[ $target == linux-* ]]; then
   echo "==> libva $libva (headers)"
   rm -rf "$work/src/libva" "$work/libva-build"
   git -c advice.detachedHead=false clone --quiet --depth=1 --branch "$libva" https://github.com/intel/libva.git "$work/src/libva"
-  meson setup "$work/libva-build" "$work/src/libva" --prefix="$work/sdk-va-prefix" --libdir=lib \
-    --cross-file=/cross.meson -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Denable_docs=false >/dev/null
+  # Its DRM backend builds against the image's libdrm.
+  PKG_CONFIG_LIBDIR=$FFBUILD_PREFIX/lib/pkgconfig meson setup "$work/libva-build" "$work/src/libva" \
+    --prefix="$work/sdk-va-prefix" --libdir=lib --cross-file=/cross.meson \
+    -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Denable_docs=false >"$work/libva-setup.log" ||
+    {
+      tail -30 "$work/libva-setup.log" >&2
+      die "libva's setup failed"
+    }
   ninja -C "$work/libva-build" install >/dev/null
+  # libdrm, which the host has too, for its headers and name alone: the image's
+  # library directory mustn't be searched for the others (see above).
+  mkdir -p "$work/sdk-drm-pc"
+  sed '/^Libs:/s/-L[^ ]*//' "$FFBUILD_PREFIX/lib/pkgconfig/libdrm.pc" >"$work/sdk-drm-pc/libdrm.pc"
   # Ahead of the image's own, in the environment too, which configure also reads;
   # the image's libva is a stub that loads the real one, not what to link with.
   cflags=("-I$work/sdk-va-prefix/include" "${cflags[@]}")
   ldflags=("-L$work/sdk-va-prefix/lib" "${ldflags[@]}")
   export CFLAGS="-I$work/sdk-va-prefix/include $CFLAGS" LDFLAGS="-L$work/sdk-va-prefix/lib $LDFLAGS"
-  export PKG_CONFIG_LIBDIR=$work/sdk-va-prefix/lib/pkgconfig:$PKG_CONFIG_LIBDIR
+  export PKG_CONFIG_LIBDIR=$work/sdk-va-prefix/lib/pkgconfig:$work/sdk-drm-pc:$PKG_CONFIG_LIBDIR
 fi
 
 # --- FFmpeg -----------------------------------------------------------------------
@@ -265,8 +312,13 @@ linux-*)
   features+=(--enable-openssl --enable-version3 --enable-vaapi)
   [ "$target" != linux-x86_64 ] || features+=(--enable-ffnvcodec --enable-nvdec)
   ;;
-windows-x86_64) features+=(--enable-schannel --enable-d3d11va --enable-dxva2 --enable-ffnvcodec --enable-nvdec) ;;
-windows-arm64) features+=(--enable-schannel --enable-d3d11va --enable-dxva2) ;;
+windows-*)
+  features+=(--enable-schannel --enable-d3d11va --enable-dxva2)
+  [ "$target" != windows-x86_64 ] || features+=(--enable-ffnvcodec --enable-nvdec)
+  # Screen capture, in C++: on a case-insensitive disk libc++'s <version> finds
+  # the VERSION file this script gives FFmpeg instead, and a player doesn't need it.
+  features+=(--disable-filter=gfxcapture)
+  ;;
 android-*)
   features+=(--enable-openssl --enable-version3 --enable-jni --enable-mediacodec)
   # i386 assembly leaves text relocations in a shared library.

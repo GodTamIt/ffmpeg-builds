@@ -576,6 +576,13 @@ def sdk_verify(target: str, directory: str) -> None:
             missing.append(f"lib{library}.a")
     if missing:
         die(f"{directory} lacks {', '.join(missing)}")
+    if target == "linux-x86_64":
+        # A relaxable GOT relocation is one an older GNU ld can link wrong (sdk/build.sh).
+        readelf = os.environ.get("FFBUILD_CROSS_PREFIX", "") + "readelf"
+        for archive in sorted((Path(directory) / "lib").glob("*.a")):
+            relocations = subprocess.run([readelf, "-rW", archive], capture_output=True, text=True, check=True).stdout
+            if "GOTPCRELX" in relocations:
+                die(f"{archive.name} has relaxable GOT relocations, which Ubuntu 24.04's linker links wrong")
     print(f"==> {directory} has everything {target} needs, under {license}")
 
 

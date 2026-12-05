@@ -104,20 +104,23 @@ from exactly the commit the tag names.
 FFmpeg at the same version and commit, built as static libraries and headers for a
 player to link into one library of its own (libmpv, say), on every platform a player
 runs on. It's LGPL (v3 where OpenSSL is linked, v2.1 elsewhere), configured for
-playback rather than serving: every decoder, demuxer, parser and protocol, the
-platform's hardware decoders, and no programs or libavdevice.
+playback rather than serving: every decoder, demuxer, parser, filter and protocol,
+the platform's hardware decoders, the encoders and muxers a player uses
+(screenshots, recordings, S/PDIF passthrough), and no programs or libavdevice.
 
 | Slice | Built | Links from the system |
 | --- | --- | --- |
-| `linux-x86_64`, `linux-arm64` | in the server's image (glibc 2.28) | libm, libdl, libpthread, and VA-API's libva (2.14 or newer), libva-drm and libdrm |
+| `linux-x86_64`, `linux-arm64` | with the server image's toolchain (glibc 2.28) | libm, libdl, libpthread, and VA-API's libva (2.14 or newer), libva-drm and libdrm |
 | `windows-x86_64` | in the server's image (mingw-w64, UCRT) | Windows' own DLLs |
 | `windows-arm64` | MSYS2 CLANGARM64 | Windows' own DLLs |
 | `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk |
 | `ios-arm64`, `ios-simulator-arm64`, `-x86_64`, `macos-arm64`, `-x86_64` | Xcode | libz and Apple's frameworks |
 
 It also links dav1d and libxml2 (DASH) everywhere, OpenSSL on Linux and Android,
-and zlib and libiconv where the system has none; they're in `lib/` beside FFmpeg's,
-so `pkg-config --static` finds everything. NVDEC comes with FFmpeg's ffnvcodec
+zlib where the system has none, and libiconv on Windows x86_64; they're in `lib/`
+beside FFmpeg's, so `pkg-config --static` finds everything. Windows x86_64 takes
+them from its server image; every other slice builds them, Linux with the image's
+toolchain. NVDEC comes with FFmpeg's ffnvcodec
 headers on x86_64 Linux and Windows, which load the driver at run time.
 
 `sdk.toml` holds the slices, the toolchains (the NDK, Xcode, deployment targets)
@@ -148,7 +151,9 @@ pkg-config --static --libs libavformat libavcodec   # what to link
 **Link with the same toolchain.** Static libraries carry their compiler's
 expectations, so use the NDK, Xcode and MSYS2 environment `manifest.toml` names.
 Linux slices are built with a newer GCC than most hosts', against glibc 2.28; they
-link with the host's GCC on anything newer. Each archive's `buildinfo.toml` records
+link with the host's GCC on anything newer. They're assembled without relaxable GOT
+relocations, which older GNU linkers (Ubuntu 24.04's) can link into the wrong
+instruction, and the SDK's checks refuse an x86_64 slice that has any. Each archive's `buildinfo.toml` records
 exactly what built it.
 
 The SDK's revision moves when what it builds from moves: `sdk/`, `sdk.toml`, the
