@@ -193,8 +193,25 @@ def manifest(tag: str, revision: str, directory: str) -> None:
             "",
         ]
     out.append("[components]")
-    out += [f'{name} = "{rev}"' for name, _, rev in pins()]
-    (Path(directory) / "manifest.toml").write_text("\n".join(out) + "\n")
+    out += [f'"{key}" = "{rev}"' for key, rev in components().items()]
+    text = "\n".join(out) + "\n"
+    tomllib.loads(text)  # what consumers will parse
+    (Path(directory) / "manifest.toml").write_text(text)
+
+
+def components() -> dict[str, str]:
+    """Each pin under a key of its own: the script's name, or for a script's
+    second repository (gnulib beside libiconv), `name/<repository>`. A library
+    built by two scripts at one revision is listed once."""
+    found: dict[str, str] = {}
+    for name, repo, rev in pins():
+        key = name
+        if found.get(key, rev) != rev:
+            key = f"{name}/{repo.rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')}"
+        if found.get(key, rev) != rev:
+            die(f"two pins of {key}: {found[key]} and {rev}")
+        found[key] = rev
+    return found
 
 
 def github(path: str) -> list:
