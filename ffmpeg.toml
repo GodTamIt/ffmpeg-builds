@@ -50,6 +50,6 @@ filters = [
   "hwupload", "hwdownload", "hwmap", "setparams", "tile", "overlay", "pad", "crop", "fade", "concat",
   "aresample", "amix", "sidechaincompress", "signalstats", "thumbnail",
 ]
-muxers = ["mp4", "hls", "matroska", "webm", "mpegts", "flv", "image2", "image2pipe", "webvtt", "rawvideo", "s16le", "null"]
+muxers = ["mp4", "hls", "matroska", "webm", "mpegts", "flv", "image2", "image2pipe", "webvtt", "rawvideo", "obu", "s16le", "null"]
 demuxers = ["mov", "matroska", "hls", "mpegts", "aac", "concat", "image2", "dash"]
 protocols = ["file", "pipe", "http", "https", "tls", "tcp", "crypto", "rtmp", "rtmps"]
