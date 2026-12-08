@@ -124,6 +124,17 @@ autoreconf -i
 ./configure --prefix="$prefix" --enable-static --disable-shared
 make -j"$jobs" install
 
+enter libjxl 50-libjxl
+(
+    source "$scripts/50-libjxl.sh"
+    git submodule update --init --quiet --depth=1 -- "${JXL_SUBMODULES[@]}"
+    thread_libs="$cxx_runtime -pthread"
+    if [ "$(uname)" = Darwin ]; then
+        thread_libs=$cxx_runtime
+    fi
+    build_libjxl "$prefix" "" "$jobs" "$thread_libs" -G Ninja
+)
+
 enter libvpx 50-libvpx
 vpx=(--prefix="$prefix" --enable-static --disable-shared --enable-pic --enable-vp9-highbitdepth
     --disable-examples --disable-tools --disable-docs --disable-unit-tests)
@@ -179,7 +190,7 @@ fi
     --disable-xlib --disable-libxcb --disable-sdl2 \
     --extra-cflags="-I$prefix/include" --extra-ldflags="-L$prefix/lib" \
     --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libopus --enable-libmp3lame \
-    --enable-libdav1d --enable-libzimg --enable-libass --enable-libfreetype \
+    --enable-libdav1d --enable-libzimg --enable-libjxl --enable-libass --enable-libfreetype \
     --enable-libharfbuzz --enable-libfribidi --enable-libvpx --enable-libxml2 "${platform[@]}"
 make -j"$jobs"
 make install

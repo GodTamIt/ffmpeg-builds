@@ -43,6 +43,11 @@ scripts = ["50-libopus.sh"]
 tags = 'v(1\.\d+(?:\.\d+)?)'
 mode = "auto"
 
+[libjxl]
+scripts = ["50-libjxl.sh"]
+tags = 'v(0\.13\.\d+)'
+mode = "auto"
+
 # --- Filters and subtitles ----------------------------------------------------
 
 [libplacebo]

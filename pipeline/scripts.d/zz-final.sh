@@ -17,6 +17,7 @@ ffbuild_depends() {
     echo dav1d
     echo ffnvcodec
     echo libass
+    echo libjxl
     echo libmp3lame
     echo libopus
     echo libplacebo
