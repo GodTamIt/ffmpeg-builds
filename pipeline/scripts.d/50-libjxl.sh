@@ -39,6 +39,10 @@ ffbuild_dockerbuild() {
     if [[ $TARGET == win* ]]; then
         # MinGW's POSIX libstdc++ needs winpthreads without adding a DLL dependency.
         thread_libs="-lstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+        # GCC can't align Windows stacks for AVX: aligned moves of spilled
+        # vectors crash in highway's AVX2 code, on libjxl's worker threads.
+        export CFLAGS="$CFLAGS -Wa,-muse-unaligned-vector-move"
+        export CXXFLAGS="$CXXFLAGS -Wa,-muse-unaligned-vector-move"
     fi
     build_libjxl "$FFBUILD_PREFIX" "$FFBUILD_DESTDIR" "$(nproc)" "$thread_libs" \
         -DCMAKE_TOOLCHAIN_FILE="$FFBUILD_CMAKE_TOOLCHAIN"
