@@ -110,13 +110,14 @@ the platform's hardware decoders, the encoders and muxers a player uses
 
 | Slice | Built | Links from the system |
 | --- | --- | --- |
-| `linux-x86_64`, `linux-arm64` | with the server image's toolchain (glibc 2.28) | libm, libdl, libpthread, and VA-API's libva (2.14 or newer), libva-drm and libdrm |
+| `linux-x86_64`, `linux-arm64` | with the server image's toolchain (glibc 2.28) | libm, libdl, libpthread, libstdc++, and VA-API's libva (2.14 or newer), libva-drm and libdrm |
 | `windows-x86_64` | in the server's image (mingw-w64, UCRT) | Windows' own DLLs |
 | `windows-arm64` | MSYS2 CLANGARM64 | Windows' own DLLs |
-| `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk, liblog |
-| `ios-arm64`, `ios-simulator-arm64`, `-x86_64`, `macos-arm64`, `-x86_64` | Xcode | libz and Apple's frameworks |
+| `android-arm64-v8a`, `-armeabi-v7a`, `-x86`, `-x86_64` | Android NDK, API 23 | libz, libandroid, libmediandk, liblog, and the NDK's static libc++ |
+| `ios-arm64`, `ios-simulator-arm64`, `-x86_64`, `macos-arm64`, `-x86_64` | Xcode | libz, libc++ and Apple's frameworks |
 
-It also links dav1d and libxml2 (DASH) everywhere, OpenSSL on Linux and Android,
+It also links dav1d, libxml2 (DASH) and libjxl (JPEG XL, with the brotli, highway
+and skcms its pin carries) everywhere, OpenSSL on Linux and Android,
 zlib where the system has none, and libiconv on Windows x86_64; they're in `lib/`
 beside FFmpeg's, so `pkg-config --static` finds everything. Windows x86_64 takes
 them from its server image; every other slice builds them, Linux with the image's

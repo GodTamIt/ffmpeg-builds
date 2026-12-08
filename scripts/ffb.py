@@ -418,6 +418,14 @@ SDK_LIBRARIES = {
     "z": "20-zlib.sh",
     "iconv": "20-libiconv.sh",
     "dovi": "sdk/deps/libdovi.sh",
+    # libjxl, and what its pin builds from its submodules.
+    "jxl": "50-libjxl.sh",
+    "jxl_cms": "50-libjxl.sh",
+    "jxl_threads": "50-libjxl.sh",
+    "hwy": "50-libjxl.sh",
+    "brotlidec": "50-libjxl.sh",
+    "brotlienc": "50-libjxl.sh",
+    "brotlicommon": "50-libjxl.sh",
 }
 # Libraries whose pkg-config file and headers (their include/ directory) the SDK
 # ships as well, for other libraries a consumer builds on them: libplacebo can use
@@ -425,14 +433,23 @@ SDK_LIBRARIES = {
 SDK_PKGCONFIG = {"dovi": "libdovi"}
 # Headers only, loading the driver's library at run time.
 SDK_HEADERS = {"ffnvcodec": "50-ffnvcodec.sh"}
-# The license file each pin carries.
-SDK_LICENSES = {
+# The license file each pin carries, or each component's, by the name it's shipped
+# under, where a pin builds several (a path in a submodule is read from the
+# submodule's own repository, at the commit the pin records).
+SDK_LICENSES: dict[str, str | dict[str, str]] = {
     "50-dav1d.sh": "COPYING",
     "25-openssl.sh": "LICENSE.txt",
     "25-libxml2.sh": "Copyright",
     "20-zlib.sh": "LICENSE",
     "20-libiconv.sh": "COPYING.LIB",
     "sdk/deps/libdovi.sh": "dolby_vision/LICENSE",
+    "50-libjxl.sh": {
+        "libjxl": "LICENSE",
+        "brotli": "third_party/brotli/LICENSE",
+        # Apache-2.0 or BSD-3-Clause: the BSD license, which every FFmpeg license takes.
+        "highway": "third_party/highway/LICENSE-BSD3",
+        "skcms": "third_party/skcms/LICENSE",
+    },
 }
 # Libraries the images build that a slice links from the host instead: VA-API's
 # are stubs there that abort when the real library is missing.
@@ -505,7 +522,8 @@ def link_names(pc: Path) -> list[str]:
 
 def fetch_file(repos: list[str], rev: str, name: str) -> bytes:
     """One file of a repository at a revision, without checking the rest out, from
-    the first of its mirrors that answers. Savannah, for one, has bad hours."""
+    the first of its mirrors that answers. Savannah, for one, has bad hours. A file
+    in a submodule comes from the submodule's repository, at the commit recorded."""
     for attempt in range(3):
         for repo in repos:
             with tempfile.TemporaryDirectory() as work:
@@ -514,6 +532,17 @@ def fetch_file(repos: list[str], rev: str, name: str) -> bytes:
                 # Partial clone first, then a plain one for a server without it.
                 for flags in (["--filter=blob:none"], []):
                     if subprocess.run(git + ["fetch", "-q", "--depth=1", *flags, repo, rev]).returncode == 0:
+                        def out(*args: str, stdin: str | None = None) -> str:
+                            return subprocess.run(git + list(args), input=stdin, capture_output=True, text=True, check=True).stdout
+
+                        parts = name.split("/")
+                        for depth in range(1, len(parts)):
+                            path = "/".join(parts[:depth])
+                            mode, kind, *commit = out("ls-tree", "FETCH_HEAD", path).split()[:3] or ["", ""]
+                            if (mode, kind) == ("160000", "commit"):
+                                modules = out("show", "FETCH_HEAD:.gitmodules")
+                                url = out("config", "-f", "-", f"submodule.{path}.url", stdin=modules).strip()
+                                return fetch_file([url], commit[0], "/".join(parts[depth:]))
                         return subprocess.run(git + ["show", f"FETCH_HEAD:{name}"], capture_output=True, check=True).stdout
         time.sleep(30 * (attempt + 1))
     die(f"couldn't fetch {name} at {rev} from {', '.join(repos)}")
@@ -568,8 +597,11 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
             continue
         values = script_values(script)
         repos = [values["REPO"], *([values["MIRROR"]] if "MIRROR" in values else [])]
-        name = component_name(script)
-        (licenses / name).write_bytes(fetch_file(repos, values["COMMIT"], SDK_LICENSES[script]))
+        files = SDK_LICENSES[script]
+        if isinstance(files, str):
+            files = {component_name(script): files}
+        for name, file in files.items():
+            (licenses / name).write_bytes(fetch_file(repos, values["COMMIT"], file))
 
     # Which pins went in, for SOURCE.txt and the manifest.
     (out_dir / "share" / "ffmpeg-sdk" / "components.txt").write_text("".join(f"{s}\n" for s in sorted(scripts)))

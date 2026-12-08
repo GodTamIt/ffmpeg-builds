@@ -285,7 +285,75 @@ build_deps() {
     make PREFIX="$prefix" install
   fi
 
+  build_libjxl "$prefix"
   [ -z "$rust_target" ] || build_libdovi "$prefix"
+}
+
+# The C++ runtime a C linker needs for a C++ library, as the consumer's toolchain
+# names it: static wherever a player's library mustn't load one beside it. On
+# Windows x86_64 that's winpthreads too, which the image's libjxl links
+# statically: with libstdc++'s DLL, a program would have two, and crash.
+cxx_runtime() {
+  case $target in
+  linux-*) echo "-lstdc++ -lpthread" ;;
+  android-*) echo "-lc++_static -lc++abi" ;;
+  ios-* | macos-*) echo "-lc++" ;;
+  windows-x86_64) echo "-l:libstdc++.a -l:libwinpthread.a" ;;
+  windows-arm64) echo "-l:libc++.a -l:libc++abi.a -l:libunwind.a" ;;
+  esac
+}
+
+# libjxl's pkg-config files from FROM, written to TO naming cxx_runtime's C++
+# runtime. libjxl names the one its compiler links by default (libc++'s shared
+# one, on Android; libstdc++'s DLL on Windows), and none on Apple platforms; the
+# thread runner names none. FFmpeg's configure links them with a C compiler, and
+# so does a player.
+jxl_runtime() {
+  local from=$1 to=$2 runtime pc
+  runtime=$(cxx_runtime)
+  mkdir -p "$to"
+  for pc in libjxl libjxl_cms libjxl_threads; do
+    sed -E -e '/^Libs/s/ -l(stdc\+\+|c\+\+)( |$)/\2/g' \
+      -e '/^Libs/s/ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic//' \
+      -e "s|^Libs.private:.*|& $runtime|" "$from/$pc.pc" >"$to/$pc.pc.new"
+    grep -q '^Libs.private:' "$to/$pc.pc.new" || echo "Libs.private: $runtime" >>"$to/$pc.pc.new"
+    mv "$to/$pc.pc.new" "$to/$pc.pc"
+  done
+}
+
+# libjxl (C++), with the brotli, highway and skcms its pin carries as submodules,
+# for JPEG XL images. Only its decoder is linked: FFmpeg builds no JPEG XL encoder
+# here, so the encoder's objects stay in the archive.
+build_libjxl() {
+  local prefix=$1 stl=()
+  enter libjxl 50-libjxl
+  git submodule --quiet update --init --depth=1 -- third_party/brotli third_party/highway third_party/skcms
+  # After the toolchain's ANDROID_STL=none, which the C libraries build with.
+  [[ $target != android-* ]] || stl=(-DANDROID_STL=c++_static)
+  rm -rf build
+  cmake -G Ninja -S . -B build -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+    -DCMAKE_AR="$(tool_path "$AR")" -DCMAKE_RANLIB="$(tool_path "$RANLIB")" \
+    -DBUILD_TESTING=OFF -DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_EXAMPLES=OFF \
+    -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_MANPAGES=OFF -DJPEGXL_ENABLE_JNI=OFF \
+    -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_FUZZERS=OFF -DJPEGXL_ENABLE_DEVTOOLS=OFF \
+    -DJPEGXL_ENABLE_JPEGLI=OFF -DJPEGXL_ENABLE_PLUGINS=OFF -DJPEGXL_ENABLE_VIEWERS=OFF \
+    -DJPEGXL_ENABLE_SKCMS=ON -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_OPENEXR=OFF \
+    -DJPEGXL_ENABLE_TCMALLOC=OFF -DJPEGXL_BUNDLE_LIBPNG=OFF -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON \
+    -DCMAKE_DISABLE_FIND_PACKAGE_GIF=ON -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=ON \
+    -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DCMAKE_DISABLE_FIND_PACKAGE_OpenEXR=ON \
+    ${cmake_toolchain[@]+"${cmake_toolchain[@]}"} ${stl[@]+"${stl[@]}"} >"$work/libjxl.log" 2>&1 ||
+    {
+      tail -40 "$work/libjxl.log" >&2
+      die "libjxl's setup failed"
+    }
+  ninja -C build -j"$jobs" install >>"$work/libjxl.log" 2>&1 ||
+    {
+      tail -40 "$work/libjxl.log" >&2
+      die "libjxl failed to build"
+    }
+  jxl_runtime "$prefix/lib/pkgconfig" "$prefix/lib/pkgconfig"
 }
 
 # libdovi is Rust: a static library with the parts of Rust's standard library it
@@ -343,6 +411,9 @@ PC
 
 if [ "$target" = windows-x86_64 ]; then
   deps=$FFBUILD_PREFIX
+  # The image's libjxl, ahead of its own pkg-config files.
+  jxl_runtime "$deps/lib/pkgconfig" "$work/sdk-jxl-pc"
+  export PKG_CONFIG_PATH=$work/sdk-jxl-pc${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}
 else
   deps=$work/sdk-deps-prefix
   build_deps "$deps"
@@ -381,7 +452,7 @@ fi
 
 # --- FFmpeg -----------------------------------------------------------------------
 
-features=(--enable-network --enable-zlib --enable-libdav1d --enable-libxml2)
+features=(--enable-network --enable-zlib --enable-libdav1d --enable-libxml2 --enable-libjxl)
 case $target in
 linux-*)
   features+=(--enable-openssl --enable-version3 --enable-vaapi)

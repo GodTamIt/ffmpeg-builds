@@ -99,15 +99,17 @@ decoders = [
   "aac", "ac3", "eac3", "truehd", "mlp", "dca", "opus", "flac", "vorbis", "mp3", "alac", "pcm_s16le", "pcm_s24le",
   "ass", "ssa", "subrip", "webvtt", "movtext", "pgssub", "dvdsub", "dvbsub",
   "mjpeg", "png",
+  # Still images: JPEG XL through libjxl (HEIF and AVIF are hevc and av1 in mov).
+  "libjxl", "libjxl_anim", "tiff",
 ]
 parsers = [
   "h264", "hevc", "av1", "vp9", "vp8", "mpegvideo", "mpeg4video", "vc1",
   "aac", "aac_latm", "ac3", "mlp", "dca", "opus", "flac", "vorbis", "mpegaudio",
-  "dvdsub", "dvbsub",
+  "dvdsub", "dvbsub", "jpegxl",
 ]
 demuxers = [
   "matroska", "mov", "mpegts", "hls", "dash", "flv", "avi", "ogg", "wav", "flac", "aac", "ac3", "eac3", "mp3",
-  "webvtt", "ass", "srt", "sup", "image2",
+  "webvtt", "ass", "srt", "sup", "image2", "image_jpegxl_pipe", "jpegxl_anim", "image_tiff_pipe",
 ]
 protocols = ["file", "http", "https", "tls", "tcp", "udp", "crypto", "data"]
 bsfs = ["h264_mp4toannexb", "hevc_mp4toannexb", "aac_adtstoasc", "extract_extradata", "av1_frame_split"]

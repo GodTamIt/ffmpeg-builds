@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //
 // Links every library of an SDK slice statically, as a consumer would, and when
-// run, checks the build is LGPL, finds what playback needs, and reads through
-// FFmpeg's I/O.
+// run, checks the build is LGPL, finds what playback needs, reads through
+// FFmpeg's I/O, and decodes a JPEG XL image.
 
 #include <stdio.h>
 #include <string.h>
@@ -31,6 +31,37 @@ static int protocol(const char *name) {
         if (!strcmp(found, name))
             return 1;
     return 0;
+}
+
+// An 8x8 lossless JPEG XL of mid grey, decoded by libjxl: a C++ library, whose
+// runtime and threads a slice must link right.
+static int decodes_jpegxl(void) {
+    AVFormatContext *fmt = NULL;
+    AVCodecContext *dec = NULL;
+    AVPacket *pkt = av_packet_alloc();
+    AVFrame *frame = av_frame_alloc();
+    int ok = 0;
+    if (!pkt || !frame ||
+        avformat_open_input(&fmt, "data:image/jxl;base64,/wpBQEBxIQgAAQA8AEsYixWAXdb/AChSnpoAAA==", NULL, NULL) < 0 ||
+        avformat_find_stream_info(fmt, NULL) < 0 || fmt->nb_streams != 1)
+        goto done;
+    const AVCodec *codec = avcodec_find_decoder(fmt->streams[0]->codecpar->codec_id);
+    if (!codec || !(dec = avcodec_alloc_context3(codec)) ||
+        avcodec_parameters_to_context(dec, fmt->streams[0]->codecpar) < 0 || avcodec_open2(dec, codec, NULL) < 0)
+        goto done;
+    while (!ok && av_read_frame(fmt, pkt) >= 0) {
+        if (avcodec_send_packet(dec, pkt) >= 0 && avcodec_receive_frame(dec, frame) >= 0)
+            ok = frame->width == 8 && frame->height == 8 && frame->data[0][0] == 128;
+        av_packet_unref(pkt);
+    }
+    if (!ok && avcodec_send_packet(dec, NULL) >= 0 && avcodec_receive_frame(dec, frame) >= 0)
+        ok = frame->width == 8 && frame->height == 8 && frame->data[0][0] == 128;
+done:
+    av_frame_free(&frame);
+    av_packet_free(&pkt);
+    avcodec_free_context(&dec);
+    avformat_close_input(&fmt);
+    return ok;
 }
 
 int main(void) {
@@ -85,6 +116,10 @@ int main(void) {
         failed = 1;
     }
     avio_closep(&io);
+    if (!decodes_jpegxl()) {
+        printf("can't decode a JPEG XL image\n");
+        failed = 1;
+    }
     printf("%s\n", failed ? "FAILED" : "ok");
     return failed;
 }
