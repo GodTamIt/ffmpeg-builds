@@ -113,6 +113,9 @@ demuxers = [
 ]
 protocols = ["file", "http", "https", "tls", "tcp", "udp", "crypto", "data"]
 bsfs = ["h264_mp4toannexb", "hevc_mp4toannexb", "aac_adtstoasc", "extract_extradata", "av1_frame_split"]
-filters = ["scale", "format", "aresample", "bwdif", "yadif", "hflip", "vflip", "transpose"]
+filters = [
+  "scale", "format", "aresample", "bwdif", "yadif", "hflip", "vflip", "transpose",
+  "pan", "highpass", "equalizer", "acompressor", "alimiter",
+]
 encoders = ["mjpeg", "png"]
 muxers = ["matroska", "mpegts", "spdif"]

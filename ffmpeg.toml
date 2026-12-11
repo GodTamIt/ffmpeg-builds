@@ -49,6 +49,7 @@ filters = [
   "drawtext", "subtitles", "zscale", "tonemap", "scale", "format", "fps", "setpts",
   "hwupload", "hwdownload", "hwmap", "setparams", "tile", "overlay", "pad", "crop", "fade", "concat",
   "aresample", "amix", "sidechaincompress", "signalstats", "thumbnail",
+  "pan", "highpass", "equalizer", "acompressor", "alimiter",
 ]
 muxers = ["mp4", "hls", "matroska", "webm", "mpegts", "flv", "image2", "image2pipe", "webvtt", "rawvideo", "obu", "s16le", "null"]
 demuxers = ["mov", "matroska", "hls", "mpegts", "aac", "concat", "image2", "dash", "jpegxl_pipe"]
