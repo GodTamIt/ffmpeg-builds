@@ -4,8 +4,8 @@
 
 # The FFmpeg release `commit` is on or past; it names the releases
 # (<version>-r<n>). CI fails if it isn't the nearest n<version> tag.
-version = "9.0.3"
-commit = "76c070aa057b590b75343e848f8b98b03c496572"
+version = "9.1"
+commit = "74e4393595cf2b5857f0da925c4e0dd74ea306e5"
 
 # The NVENC headers in pipeline/scripts.d/50-ffnvcodec.sh, which alone set the
 # oldest Nvidia driver that can encode. build.sh refuses an image with others.
