@@ -1,16 +1,19 @@
+Ported to FFmpeg 9.1: upstream's AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH
+retry is skipped when the Dolby Vision override chose the decoder, and
+asks for no exact profile.
 ---
  libavcodec/mediacodec_wrapper.c   |   9 +-
  libavcodec/mediacodec_wrapper.h   |   3 +-
  libavcodec/mediacodecdec.c        | 432 ++++++++++++++++++++++++++++++
- libavcodec/mediacodecdec_common.c |  10 +-
+ libavcodec/mediacodecdec_common.c |  15 +-
  libavcodec/mediacodecdec_common.h |   1 +
- 5 files changed, 447 insertions(+), 8 deletions(-)
+ 5 files changed, 450 insertions(+), 10 deletions(-)
 
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index 283bbe72d6..d662a26068 100644
+index 895b9aaa20..c53d180a2c 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
-@@ -467,7 +467,8 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+@@ -481,7 +481,8 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
      return -1;
  }
  
@@ -20,7 +23,7 @@ index 283bbe72d6..d662a26068 100644
  {
      int ret;
      int i;
-@@ -591,14 +592,14 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+@@ -605,14 +606,14 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
                  goto done;
              }
  
@@ -53,7 +56,7 @@ index 18d0796445..191e1a5422 100644
  typedef struct FFAMediaFormat FFAMediaFormat;
  struct FFAMediaFormat {
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index f7c496ead9..bc2b132752 100644
+index 0551370a54..0d863950e5 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
 @@ -36,6 +36,8 @@
@@ -65,7 +68,7 @@ index f7c496ead9..bc2b132752 100644
  #include "h264_parse.h"
  #include "h264_ps.h"
  #include "hevc/parse.h"
-@@ -60,8 +62,29 @@ typedef struct MediaCodecH264DecContext {
+@@ -60,8 +62,29 @@ typedef struct MediaCodecContext {
      int use_ndk_codec;
      // Ref. MediaFormat KEY_OPERATING_RATE
      int operating_rate;
@@ -80,7 +83,7 @@ index f7c496ead9..bc2b132752 100644
 +    AVBufferRef *dv_out;
 +    uint8_t *dv_sei_scratch;
 +    unsigned dv_sei_scratch_size;
- } MediaCodecH264DecContext;
+ } MediaCodecContext;
  
 +// convert: rewrite UNSPEC62 to profile 8.1 and drop UNSPEC63; strip: drop both
 +#define DV_FILTER_NONE    0
@@ -94,7 +97,7 @@ index f7c496ead9..bc2b132752 100644
 +
  static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
  {
-     MediaCodecH264DecContext *s = avctx->priv_data;
+     MediaCodecContext *s = avctx->priv_data;
 @@ -70,6 +93,8 @@ static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
      s->ctx = NULL;
  
@@ -125,7 +128,7 @@ index f7c496ead9..bc2b132752 100644
 +                                  char **codec_name)
 +{
 +    static const char dv_mime[] = "video/dolby-vision";
-+    MediaCodecH264DecContext *s = avctx->priv_data;
++    MediaCodecContext *s = avctx->priv_data;
 +    const AVPacketSideData *sd =
 +        av_packet_side_data_get(avctx->coded_side_data, avctx->nb_coded_side_data,
 +                                AV_PKT_DATA_DOVI_CONF);
@@ -216,7 +219,7 @@ index f7c496ead9..bc2b132752 100644
 + * buffer is normally writable and grows in place. AVPacket.size plus padding
 + * must fit in int.
 + */
-+static int dv_out_reserve(MediaCodecH264DecContext *s, size_t used, size_t extra)
++static int dv_out_reserve(MediaCodecContext *s, size_t used, size_t extra)
 +{
 +    const size_t limit = INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE;
 +    size_t needed, capacity;
@@ -233,7 +236,7 @@ index f7c496ead9..bc2b132752 100644
 +    return av_buffer_realloc(&s->dv_out, capacity);
 +}
 +
-+static int dv_out_append(MediaCodecH264DecContext *s, size_t *used,
++static int dv_out_append(MediaCodecContext *s, size_t *used,
 +                         const uint8_t *data, size_t size)
 +{
 +    int ret;
@@ -273,7 +276,7 @@ index f7c496ead9..bc2b132752 100644
 + * (also for anything malformed, which leaves the NAL untouched), or
 + * AVERROR(ENOMEM). Touches nothing but the scratch.
 + */
-+static int dv_sei_strip(MediaCodecH264DecContext *s, const uint8_t *nal,
++static int dv_sei_strip(MediaCodecContext *s, const uint8_t *nal,
 +                        const uint8_t *end, size_t *kept)
 +{
 +    const uint8_t *p, *payload_end;
@@ -330,7 +333,7 @@ index f7c496ead9..bc2b132752 100644
 +}
 +
 +/* Append the NAL header bytes [region, nal + 2) and the re-escaped kept RBSP. */
-+static int dv_sei_write(MediaCodecH264DecContext *s, size_t *used,
++static int dv_sei_write(MediaCodecContext *s, size_t *used,
 +                        const uint8_t *region, const uint8_t *nal, size_t kept)
 +{
 +    const uint8_t *rbsp = s->dv_sei_scratch;
@@ -377,7 +380,7 @@ index f7c496ead9..bc2b132752 100644
 + */
 +static int dv_filter_packet(AVCodecContext *avctx, AVPacket *pkt)
 +{
-+    MediaCodecH264DecContext *s = avctx->priv_data;
++    MediaCodecContext *s = avctx->priv_data;
 +    const uint8_t *data, *end, *sc, *keep;
 +    size_t out_size = 0;
 +    int changed = 0, ret;
@@ -489,7 +492,7 @@ index f7c496ead9..bc2b132752 100644
 +    int profile_override = 0;
  
      FFAMediaFormat *format = NULL;
-     MediaCodecH264DecContext *s = avctx->priv_data;
+     MediaCodecContext *s = avctx->priv_data;
 @@ -353,6 +751,9 @@ static av_cold int mediacodec_decode_init(AVCodecContext *avctx)
          ret = hevc_set_extradata(avctx, format);
          if (ret < 0)
@@ -560,10 +563,10 @@ index f7c496ead9..bc2b132752 100644
  };
  
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 9a627c06de..db71866036 100644
+index 4fe89982da..a57bfd9d1d 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -772,16 +772,20 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+@@ -782,21 +782,26 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
          }
      }
  
@@ -576,22 +579,30 @@ index 9a627c06de..db71866036 100644
      }
  
 -    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
+-    if (!s->codec_name && (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
 +    if (!s->codec_name)
 +        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0,
 +                                                            s->profile_override > 0, avctx);
++    if (!s->codec_name && s->profile_override <= 0 &&
++        (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
+         profile = -1;
+-        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
++        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, 0, avctx);
+     }
      if (!s->codec_name) {
+         av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType(%s, %d)\n", mime, profile);
          // getCodecNameByType() can fail due to missing JVM, while NDK
          // mediacodec can be used without JVM.
 -        if (!s->use_ndk_codec) {
 +        if (!s->use_ndk_codec || s->profile_override > 0) {
              return AVERROR_EXTERNAL;
          }
-         av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType\n");
+     } else {
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 0ab29036bd..50123ef8df 100644
+index 15a35390e0..d7e7dd3cbd 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
-@@ -71,6 +71,7 @@ typedef struct MediaCodecDecContext {
+@@ -76,6 +76,7 @@ typedef struct MediaCodecDecContext {
      atomic_int serial;
  
      bool use_ndk_codec;

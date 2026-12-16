@@ -40,10 +40,10 @@ needs.
  4 files changed, 186 insertions(+), 1 deletion(-)
 
 diff --git a/configure b/configure
-index 03b3c4d6d1..739a575148 100755
+index f5e1fbb71b..c5c2afcae2 100755
 --- a/configure
 +++ b/configure
-@@ -2083,6 +2083,7 @@ EXTERNAL_LIBRARY_LIST="
+@@ -2061,6 +2061,7 @@ EXTERNAL_LIBRARY_LIST="
      libcaca
      libcodec2
      libdav1d
@@ -51,7 +51,7 @@ index 03b3c4d6d1..739a575148 100755
      libdc1394
      libflite
      libfontconfig
-@@ -4355,7 +4356,7 @@ cws2fws_extralibs="zlib_extralibs"
+@@ -4337,7 +4338,7 @@ cws2fws_extralibs="zlib_extralibs"
  
  # libraries, in any order
  avcodec_deps="avutil"
@@ -60,19 +60,19 @@ index 03b3c4d6d1..739a575148 100755
  avdevice_deps="avformat avcodec avutil"
  avdevice_suggest="libm stdatomic"
  avfilter_deps="avutil"
-@@ -7332,6 +7333,7 @@ enabled libbs2b           && require_pkg_config libbs2b libbs2b bs2b.h bs2b_open
- enabled libcaca           && require_pkg_config libcaca caca caca.h caca_create_canvas
+@@ -7240,6 +7241,7 @@ enabled libcaca           && require_pkg_config libcaca caca caca.h caca_create_
  enabled libcodec2         && require libcodec2 codec2/codec2.h codec2_create -lcodec2
+ enabled libcurl           && check_pkg_config libcurl "libcurl >= 7.88.0" curl/curl.h curl_easy_init
  enabled libdav1d          && require_pkg_config libdav1d "dav1d >= 1.0.0" "dav1d/dav1d.h" dav1d_version
 +enabled libdovi           && require_pkg_config libdovi dovi libdovi/rpu_parser.h dovi_parse_unspec62_nalu
  enabled libdavs2          && require_pkg_config libdavs2 "davs2 >= 1.6.0" davs2.h davs2_decoder_open
  enabled libdc1394         && require_pkg_config libdc1394 libdc1394-2 dc1394/dc1394.h dc1394_new
  enabled libdrm            && check_pkg_config libdrm libdrm xf86drm.h drmGetVersion
 diff --git a/libavcodec/Makefile b/libavcodec/Makefile
-index 95ba308504..e6a851676a 100644
+index 2ea4f9417e..0130207438 100644
 --- a/libavcodec/Makefile
 +++ b/libavcodec/Makefile
-@@ -101,6 +101,8 @@ OBJS-$(CONFIG_D3D12VA_ENCODE)          += d3d12va_encode.o hw_base_encode.o
+@@ -103,6 +103,8 @@ OBJS-$(CONFIG_D3D12VA_ENCODE)          += d3d12va_encode.o hw_base_encode.o
  OBJS-$(CONFIG_DEFLATE_WRAPPER)         += zlib_wrapper.o
  OBJS-$(CONFIG_DOVI_RPUDEC)             += dovi_rpu.o dovi_rpudec.o
  OBJS-$(CONFIG_DOVI_RPUENC)             += dovi_rpu.o dovi_rpuenc.o
@@ -81,7 +81,7 @@ index 95ba308504..e6a851676a 100644
  OBJS-$(CONFIG_ERROR_RESILIENCE)        += error_resilience.o
  OBJS-$(CONFIG_EVCPARSE)                += evc_parse.o evc_ps.o
  OBJS-$(CONFIG_FAANDCT)                 += faandct.o
-@@ -1358,6 +1360,8 @@ SKIPHEADERS-$(CONFIG_VULKAN)           += ffv1_vulkan.h prores_vulkan.h vulkan_v
+@@ -1381,6 +1383,8 @@ SKIPHEADERS-$(CONFIG_VULKAN)           += ffv1_vulkan.h prores_vulkan.h vulkan_v
                                            vulkan_encode.h vulkan_decode.h
  SKIPHEADERS-$(CONFIG_V4L2_M2M)         += v4l2_buffers.h v4l2_context.h v4l2_m2m.h
  SKIPHEADERS-$(CONFIG_ZLIB)             += zlib_wrapper.h

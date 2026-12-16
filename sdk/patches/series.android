@@ -2,7 +2,6 @@
 0103-mediacodec-av1-refuse-non-main-profiles.patch
 0104-mediacodec-size-input-buffers-for-access-units.patch
 0006-mediacodec-select-decoder-despite-profile-mismatch.patch
-0007-mediacodec-read-output-crop-on-mediatek.patch
 0108-mediacodec-frame-rendered-feedback.patch
 0109-mediacodec-eagain-for-polling-host.patch
 0110-mediacodec-live-output-surface.patch

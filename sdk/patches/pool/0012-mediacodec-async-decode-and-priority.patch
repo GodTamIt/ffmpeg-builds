@@ -1,16 +1,19 @@
+Ported to FFmpeg 9.1: release and render return AVERROR(ENOENT) for a
+buffer already released, as upstream now does, and still count the
+release.
 ---
- libavcodec/mediacodec.c           |  25 +-
+ libavcodec/mediacodec.c           |  27 +-
  libavcodec/mediacodec.h           |  36 ++-
  libavcodec/mediacodecdec.c        |  41 ++-
  libavcodec/mediacodecdec_common.c | 450 +++++++++++++++++++++++++++---
  libavcodec/mediacodecdec_common.h |  57 +++-
- 5 files changed, 543 insertions(+), 66 deletions(-)
+ 5 files changed, 544 insertions(+), 67 deletions(-)
 
 diff --git a/libavcodec/mediacodec.c b/libavcodec/mediacodec.c
-index 1ed0ee6a4d..30c0d002d8 100644
+index ad2735094f..9fc9fb8772 100644
 --- a/libavcodec/mediacodec.c
 +++ b/libavcodec/mediacodec.c
-@@ -124,32 +124,36 @@ int av_mediacodec_release_buffer(AVMediaCodecBuffer *buffer, int render)
+@@ -124,34 +124,38 @@ int av_mediacodec_release_buffer(AVMediaCodecBuffer *buffer, int render)
  {
      MediaCodecDecContext *ctx = buffer->ctx;
      int released = atomic_fetch_add(&buffer->released, 1);
@@ -24,6 +27,9 @@ index 1ed0ee6a4d..30c0d002d8 100644
 -        return ff_AMediaCodec_releaseOutputBuffer(ctx->codec, buffer->index, render);
 +        ret = ff_AMediaCodec_releaseOutputBuffer(ctx->codec, buffer->index, render);
 +        ff_mediacodec_dec_released(ctx);
+     } else if (render) {
+-        return AVERROR(ENOENT);
++        ret = AVERROR(ENOENT);
      }
  
 -    return 0;
@@ -34,7 +40,7 @@ index 1ed0ee6a4d..30c0d002d8 100644
  {
      MediaCodecDecContext *ctx = buffer->ctx;
      int released = atomic_fetch_add(&buffer->released, 1);
-+    int ret = 0;
++    int ret = AVERROR(ENOENT);
  
      if (!released && (ctx->delay_flush || buffer->serial == atomic_load(&ctx->serial))) {
          atomic_fetch_sub(&ctx->hw_buffer_count, 1);
@@ -46,12 +52,12 @@ index 1ed0ee6a4d..30c0d002d8 100644
 +        ff_mediacodec_dec_released(ctx);
      }
  
--    return 0;
+-    return AVERROR(ENOENT);
 +    return ret;
  }
  
  int64_t av_mediacodec_buffer_get_pts(const AVMediaCodecBuffer *buffer)
-@@ -192,10 +196,15 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
+@@ -194,10 +198,15 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
  
      if (!s)
          return AVERROR(ENOSYS);
@@ -72,10 +78,10 @@ index 1ed0ee6a4d..30c0d002d8 100644
  
  int av_mediacodec_set_operating_rate(AVCodecContext *avctx, int rate)
 diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index 4c67672964..5cbdb87c46 100644
+index 7ded55a981..88df89fa89 100644
 --- a/libavcodec/mediacodec.h
 +++ b/libavcodec/mediacodec.h
-@@ -139,20 +139,28 @@ int av_mediacodec_drain_rendered(AVMediaCodecBuffer *buffer,
+@@ -141,20 +141,28 @@ int av_mediacodec_drain_rendered(AVMediaCodecBuffer *buffer,
  const char *av_mediacodec_rendered_source(const AVMediaCodecBuffer *buffer);
  
  /**
@@ -119,10 +125,10 @@ index 4c67672964..5cbdb87c46 100644
  int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
                                        void (*wakeup)(void *opaque), void *opaque);
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index 1c8034b710..1a6f56e57b 100644
+index 1bafa37758..63577000a3 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
-@@ -62,9 +62,11 @@ typedef struct MediaCodecH264DecContext {
+@@ -62,9 +62,11 @@ typedef struct MediaCodecContext {
      int amlogic_mpeg2_api23_workaround;
  
      int use_ndk_codec;
@@ -230,7 +236,7 @@ index 1c8034b710..1a6f56e57b 100644
                        OFFSET(dolby_vision), AV_OPT_TYPE_BOOL, {.i64 = 1}, 0, 1, VD },
      { "dv_p7_mode", "Dolby Vision profile 7 handling",
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index f8f3a18d12..81ded6bf6d 100644
+index d4c758aed7..04ea499274 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
 @@ -22,6 +22,7 @@
@@ -350,7 +356,7 @@ index f8f3a18d12..81ded6bf6d 100644
      }
      frame->pkt_dts = AV_NOPTS_VALUE;
  
-@@ -748,23 +788,335 @@ static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecConte
+@@ -755,23 +795,335 @@ static int mediacodec_dec_parse_format(AVCodecContext *avctx, MediaCodecDecConte
          av_assert0(0);
  }
  
@@ -695,7 +701,7 @@ index f8f3a18d12..81ded6bf6d 100644
  }
  
  static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContext *s)
-@@ -789,6 +1141,22 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -796,6 +1148,22 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
          return AVERROR_EXTERNAL;
      }
  
@@ -718,7 +724,7 @@ index f8f3a18d12..81ded6bf6d 100644
      return 0;
  }
  
-@@ -954,6 +1322,8 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -966,6 +1334,8 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
      atomic_init(&s->rendered_tail, 0);
      s->rendered_source = "off:surface";
      s->current_input_buffer = -1;
@@ -727,7 +733,7 @@ index f8f3a18d12..81ded6bf6d 100644
  
      if (avctx->codec_type == AVMEDIA_TYPE_AUDIO)
          ret = mediacodec_dec_get_audio_codec(avctx, s, mime, format);
-@@ -977,6 +1347,7 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -989,6 +1359,7 @@ int ff_mediacodec_dec_init(AVCodecContext *avctx, MediaCodecDecContext *s,
      }
  
      mediacodec_dec_register_rendered(avctx, s);
@@ -735,7 +741,7 @@ index f8f3a18d12..81ded6bf6d 100644
  
      status = ff_AMediaCodec_start(s->codec);
      if (status < 0) {
-@@ -1055,6 +1426,12 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1067,6 +1438,12 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
  
          data = ff_AMediaCodec_getInputBuffer(codec, index, &size);
          if (!data) {
@@ -748,7 +754,7 @@ index f8f3a18d12..81ded6bf6d 100644
              av_log(avctx, AV_LOG_ERROR, "Failed to get input buffer\n");
              return AVERROR_EXTERNAL;
          }
-@@ -1089,6 +1466,8 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1101,6 +1478,8 @@ int ff_mediacodec_dec_send(AVCodecContext *avctx, MediaCodecDecContext *s,
          if (pts && avctx->pkt_timebase.num && avctx->pkt_timebase.den) {
              pts = av_rescale_q(pts, avctx->pkt_timebase, AV_TIME_BASE_Q);
          }
@@ -757,7 +763,7 @@ index f8f3a18d12..81ded6bf6d 100644
          if (need_draining) {
              uint32_t flags = ff_AMediaCodec_getBufferFlagEndOfStream(codec);
  
-@@ -1143,11 +1522,12 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1155,11 +1534,12 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
      }
  
      if (s->draining && ff_mediacodec_dec_host_polls(s)) {
@@ -775,7 +781,7 @@ index f8f3a18d12..81ded6bf6d 100644
          output_dequeue_timeout_us = OUTPUT_DEQUEUE_TIMEOUT_US;
      } else if (s->draining) {
          /* If the codec is flushing or need to be flushed, block for a fair
-@@ -1160,19 +1540,21 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1172,19 +1552,21 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
          output_dequeue_timeout_us = 0;
      }
  
@@ -803,7 +809,7 @@ index f8f3a18d12..81ded6bf6d 100644
              int kept = 0;
              for (int i = 0; i < s->pending_drops; i++) {
                  if (s->pending_drop_pts[i] > pts)
-@@ -1213,7 +1595,7 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1238,7 +1620,7 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
              }
          }
  
@@ -812,7 +818,7 @@ index f8f3a18d12..81ded6bf6d 100644
          char *format = NULL;
  
          if (s->format) {
-@@ -1240,9 +1622,11 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1266,9 +1648,11 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
              return ret;
          }
  
@@ -826,7 +832,7 @@ index f8f3a18d12..81ded6bf6d 100644
          if (s->draining && output_dequeue_timeout_us == OUTPUT_DEQUEUE_BLOCK_TIMEOUT_US) {
              av_log(avctx, AV_LOG_ERROR, "Failed to dequeue output buffer within %" PRIi64 "ms "
                                          "while draining remaining frames, output will probably lack frames\n",
-@@ -1250,9 +1634,6 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
+@@ -1276,9 +1660,6 @@ int ff_mediacodec_dec_receive(AVCodecContext *avctx, MediaCodecDecContext *s,
          } else {
              av_log(avctx, AV_LOG_TRACE, "No output buffer available, try again later\n");
          }
@@ -836,7 +842,7 @@ index f8f3a18d12..81ded6bf6d 100644
      }
  
      if (s->draining && s->eos)
-@@ -1295,6 +1676,11 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
+@@ -1321,6 +1702,11 @@ int ff_mediacodec_dec_close(AVCodecContext *avctx, MediaCodecDecContext *s)
      if (!s)
          return 0;
  
@@ -849,7 +855,7 @@ index f8f3a18d12..81ded6bf6d 100644
      if (s->codec) {
          if (atomic_load(&s->hw_buffer_count) == 0) {
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index 2b92d6f288..37c2a67c8f 100644
+index 4f7921985a..d2a14b51cb 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
 @@ -28,8 +28,10 @@
@@ -863,7 +869,7 @@ index 2b92d6f288..37c2a67c8f 100644
  
  #include "avcodec.h"
  #include "mediacodec.h"
-@@ -82,10 +84,43 @@ typedef struct MediaCodecDecContext {
+@@ -87,10 +89,43 @@ typedef struct MediaCodecDecContext {
      atomic_int serial;
  
      bool use_ndk_codec;
@@ -910,7 +916,7 @@ index 2b92d6f288..37c2a67c8f 100644
  
      // The hardware device this decoder was opened from; the surface-swap
      // registry in mediacodec.c keys on it.
-@@ -143,6 +178,14 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
+@@ -148,6 +183,14 @@ ssize_t ff_mediacodec_dec_dequeue_input(MediaCodecDecContext *s, int64_t timeout
  // while the codec is busy (av_mediacodec_set_wakeup_callback).
  int ff_mediacodec_dec_host_polls(MediaCodecDecContext *s);
  
@@ -925,7 +931,7 @@ index 2b92d6f288..37c2a67c8f 100644
  typedef struct MediaCodecBuffer {
  
      MediaCodecDecContext *ctx;
-@@ -159,6 +202,14 @@ void ff_mediacodec_dec_unregister(MediaCodecDecContext *s);
+@@ -164,6 +207,14 @@ void ff_mediacodec_dec_unregister(MediaCodecDecContext *s);
  int ff_mediacodec_dec_set_surface(MediaCodecDecContext *s, void *surface,
                                    void *native_window);
  

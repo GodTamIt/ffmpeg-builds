@@ -23,19 +23,22 @@ Everywhere else the rate at configure stays: on a Pixel 7 without it, a
 40 Mbps 1080p24 AV1 stream showed about one frame in ten, under Media3's
 keys and ExoPlayer alike (Plezy #2361).
 
+Ported to FFmpeg 9.1: ff_mediacodec_dec_codec_name() also does upstream's
+ALLOW_PROFILE_MISMATCH retry and its failure log, so both lookups pick the
+same decoder.
 ---
  libavcodec/mediacodec.c           |  4 ++
  libavcodec/mediacodec.h           |  4 +-
  libavcodec/mediacodecdec.c        | 89 +++++++++++++++++++++++++++++--
- libavcodec/mediacodecdec_common.c | 25 +++++----
+ libavcodec/mediacodecdec_common.c | 40 ++++++++------
  libavcodec/mediacodecdec_common.h | 12 +++++
- 5 files changed, 119 insertions(+), 15 deletions(-)
+ 5 files changed, 128 insertions(+), 21 deletions(-)
 
 diff --git a/libavcodec/mediacodec.c b/libavcodec/mediacodec.c
-index 711b81662d..aaf78aa6c1 100644
+index d33c598baf..9f902541e5 100644
 --- a/libavcodec/mediacodec.c
 +++ b/libavcodec/mediacodec.c
-@@ -224,6 +224,10 @@ int av_mediacodec_set_operating_rate(AVCodecContext *avctx, int rate)
+@@ -226,6 +226,10 @@ int av_mediacodec_set_operating_rate(AVCodecContext *avctx, int rate)
          return AVERROR(ENOSYS);
      if (rate <= 0)
          return AVERROR(EINVAL);
@@ -47,10 +50,10 @@ index 711b81662d..aaf78aa6c1 100644
      if (!params)
          return AVERROR(ENOMEM);
 diff --git a/libavcodec/mediacodec.h b/libavcodec/mediacodec.h
-index d6b1646aed..efee9d7c88 100644
+index 961f3a0500..06113cf3f5 100644
 --- a/libavcodec/mediacodec.h
 +++ b/libavcodec/mediacodec.h
-@@ -201,7 +201,9 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
+@@ -203,7 +203,9 @@ int av_mediacodec_set_wakeup_callback(AVCodecContext *avctx,
   * Vendors use the rate to pick the codec's clock; whether a running
   * component takes a new value is vendor-defined, and a component that
   * ignores it reports no error, so the effect is only ever confirmed by
@@ -62,7 +65,7 @@ index d6b1646aed..efee9d7c88 100644
   * @return 0 when the platform accepted the parameter, AVERROR(ENOSYS) when
   * `avctx` is not an opened MediaCodec decoder or the platform predates
 diff --git a/libavcodec/mediacodecdec.c b/libavcodec/mediacodecdec.c
-index 28060325f3..ed417cdd49 100644
+index 6b6fa2feed..6a022f93d2 100644
 --- a/libavcodec/mediacodecdec.c
 +++ b/libavcodec/mediacodecdec.c
 @@ -26,6 +26,7 @@
@@ -73,7 +76,7 @@ index 28060325f3..ed417cdd49 100644
  #include "libavutil/common.h"
  #include "libavutil/mem.h"
  #include "libavutil/opt.h"
-@@ -86,6 +87,13 @@ typedef struct MediaCodecH264DecContext {
+@@ -86,6 +87,13 @@ typedef struct MediaCodecContext {
      // The SPS reorder bound, for presentation-order recovery
      // (mediacodec_reorder.h); 0 when the extradata carries no SPS.
      int reorder_depth;
@@ -84,7 +87,7 @@ index 28060325f3..ed417cdd49 100644
 +    // decoder's name (media3_rate_resolve).
 +    int media3_rate;
 +    int media3_rate_pending;
- } MediaCodecH264DecContext;
+ } MediaCodecContext;
  
  // convert: rewrite UNSPEC62 to profile 8.1 and drop UNSPEC63; strip: drop both
 @@ -815,6 +823,31 @@ static int video_max_input_size(const AVCodecContext *avctx)
@@ -170,7 +173,7 @@ index 28060325f3..ed417cdd49 100644
 +// estimate settles, which for a container without a frame rate is after
 +// the codec's first frames. The stream's declared rate stands in for the
 +// estimate, rounded: the JNI bridge passes operating-rate as an integer.
-+static void apply_media3_rate(AVCodecContext *avctx, MediaCodecH264DecContext *s)
++static void apply_media3_rate(AVCodecContext *avctx, MediaCodecContext *s)
 +{
 +    const int rate = lrintf(s->frame_rate);
 +    FFAMediaFormat *params;
@@ -195,7 +198,7 @@ index 28060325f3..ed417cdd49 100644
 +
 +static int mediacodec_receive_frame_cb(AVCodecContext *avctx, AVFrame *frame)
 +{
-+    MediaCodecH264DecContext *s = avctx->priv_data;
++    MediaCodecContext *s = avctx->priv_data;
 +    int ret = mediacodec_receive_frame(avctx, frame);
 +
 +    if (ret >= 0 && s->media3_rate_pending)
@@ -205,7 +208,7 @@ index 28060325f3..ed417cdd49 100644
 +
  static void mediacodec_decode_flush(AVCodecContext *avctx)
  {
-     MediaCodecH264DecContext *s = avctx->priv_data;
+     MediaCodecContext *s = avctx->priv_data;
 @@ -1236,6 +1317,8 @@ static const AVOption ff_mediacodec_vdec_options[] = {
              OFFSET(frame_rate), AV_OPT_TYPE_FLOAT, {.dbl = 0}, 0, 1000, VD },
      { "priority", "Codec priority: 0 realtime, 1 best effort (MediaFormat priority), -1 for the platform default",
@@ -217,7 +220,7 @@ index 28060325f3..ed417cdd49 100644
      { "dv_p7_mode", "Dolby Vision profile 7 handling",
 @@ -1269,7 +1352,7 @@ const FFCodec ff_ ## short_name ## _mediacodec_decoder = {
      .p.priv_class   = &ff_##short_name##_mediacodec_dec_class,                                 \
-     .priv_data_size = sizeof(MediaCodecH264DecContext),                                        \
+     .priv_data_size = sizeof(MediaCodecContext),                                               \
      .init           = mediacodec_decode_init,                                                  \
 -    FF_CODEC_RECEIVE_FRAME_CB(mediacodec_receive_frame),                                       \
 +    FF_CODEC_RECEIVE_FRAME_CB(mediacodec_receive_frame_cb),                                    \
@@ -225,24 +228,33 @@ index 28060325f3..ed417cdd49 100644
      .close          = mediacodec_decode_close,                                                 \
      .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_AVOID_PROBING | AV_CODEC_CAP_HARDWARE, \
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 49a1a052b3..27cc2097bb 100644
+index 40fe085567..0bde796dfa 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
-@@ -1277,11 +1277,22 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
+@@ -1284,11 +1284,31 @@ static int mediacodec_dec_flush_codec(AVCodecContext *avctx, MediaCodecDecContex
      return 0;
  }
  
 +char *ff_mediacodec_dec_codec_name(AVCodecContext *avctx, const char *mime,
 +                                   int profile_override)
 +{
-+    const int profile = profile_override > 0
++    int profile = profile_override > 0
 +        ? profile_override
 +        : ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx);
++    char *name;
 +
 +    if (profile < 0)
 +        av_log(avctx, AV_LOG_WARNING, "Unsupported or unknown profile\n");
-+    return ff_AMediaCodecList_getCodecNameByType(mime, profile, 0,
++    name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0,
 +                                                 profile_override > 0, avctx);
++    if (!name && profile_override <= 0 &&
++        (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
++        profile = -1;
++        name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, 0, avctx);
++    }
++    if (!name)
++        av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType(%s, %d)\n", mime, profile);
++    return name;
 +}
 +
  static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecContext *s,
@@ -253,7 +265,7 @@ index 49a1a052b3..27cc2097bb 100644
      enum AVPixelFormat pix_fmt;
      static const enum AVPixelFormat pix_fmts[] = {
          AV_PIX_FMT_MEDIACODEC,
-@@ -1314,16 +1325,8 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+@@ -1321,23 +1341,9 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
          }
      }
  
@@ -267,15 +279,22 @@ index 49a1a052b3..27cc2097bb 100644
      if (!s->codec_name)
 -        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0,
 -                                                            s->profile_override > 0, avctx);
+-    if (!s->codec_name && s->profile_override <= 0 &&
+-        (avctx->hwaccel_flags & AV_HWACCEL_FLAG_ALLOW_PROFILE_MISMATCH)) {
+-        profile = -1;
+-        s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, 0, avctx);
+-    }
 +        s->codec_name = ff_mediacodec_dec_codec_name(avctx, mime, s->profile_override);
      if (!s->codec_name) {
+-        av_log(avctx, AV_LOG_INFO, "Failed to getCodecNameByType(%s, %d)\n", mime, profile);
          // getCodecNameByType() can fail due to missing JVM, while NDK
          // mediacodec can be used without JVM.
+         if (!s->use_ndk_codec || s->profile_override > 0) {
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index e9b1418abf..ce8b589c57 100644
+index d74a71e064..77f0963c44 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
-@@ -140,6 +140,9 @@ typedef struct MediaCodecDecContext {
+@@ -145,6 +145,9 @@ typedef struct MediaCodecDecContext {
  
      // Frame-rendered feedback; see av_mediacodec_drain_rendered.
      const char *rendered_source;      // "jni", "ndk" or an "off:" reason, never NULL
@@ -285,7 +304,7 @@ index e9b1418abf..ce8b589c57 100644
      AVMediaCodecRendered rendered[FF_MEDIACODEC_RENDERED_RING];
      atomic_uint rendered_head;        // consumer
      atomic_uint rendered_tail;        // producer
-@@ -165,6 +168,15 @@ typedef struct MediaCodecDecContext {
+@@ -170,6 +173,15 @@ typedef struct MediaCodecDecContext {
      unsigned input_times_next;
  } MediaCodecDecContext;
  

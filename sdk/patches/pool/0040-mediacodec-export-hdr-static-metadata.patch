@@ -23,146 +23,36 @@ container's, unless the caller prefers the container's
 ff_get_buffer; a surface frame now gets whichever of the two wins, and
 only that one is allocated.
 
-Reading the key needed the JNI MediaFormat getBuffer to work at all: it
-read the value through GetDirectBufferAddress, but MediaFormat's buffers
-are heap buffers (android_media_Utils wraps a byte array), so it handed
-back NULL with a size of (size_t)-1 and success. It now copies the
-buffer's remaining bytes through ByteBuffer.duplicate() and get(byte[]),
-and checks for a pending exception before it trusts containsKey's answer;
-the NDK getBuffer, which lent the format's own storage, returns a copy
-too, so both return memory the caller frees. Nothing called getBuffer
-before.
+The JNI MediaFormat getBuffer now checks for a pending exception before
+it trusts containsKey's answer, and the NDK getBuffer, which lent the
+format's own storage, returns a copy, so both return memory the caller
+frees.
+
+Ported to FFmpeg 9.1: FFmpeg now reads MediaFormat's heap buffers into a
+copy itself (e5d295b3cd); this keeps only the containsKey exception check
+in the JNI getBuffer and the copy in the NDK one.
 
 ---
- libavcodec/mediacodec_wrapper.c   |  88 ++++++++++++-----
+ libavcodec/mediacodec_wrapper.c   |  20 +++-
  libavcodec/mediacodec_wrapper.h   |   6 ++
  libavcodec/mediacodecdec_common.c | 152 ++++++++++++++++++++++++++++++
  libavcodec/mediacodecdec_common.h |   8 ++
- 4 files changed, 233 insertions(+), 21 deletions(-)
+ 4 files changed, 184 insertions(+), 2 deletions(-)
 
 diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
-index 6cae0eb6b2..f03e3fccdc 100644
+index d9ed912173..f92760c0eb 100644
 --- a/libavcodec/mediacodec_wrapper.c
 +++ b/libavcodec/mediacodec_wrapper.c
-@@ -113,6 +113,13 @@ struct JNIAMediaFormatFields {
- 
-     jmethodID to_string_id;
- 
-+    // MediaFormat's byte buffers are heap buffers (android_media_Utils wraps a
-+    // byte array), which JNI's direct-buffer access cannot read.
-+    jclass bytebuffer_class;
-+    jmethodID bytebuffer_duplicate_id;
-+    jmethodID bytebuffer_remaining_id;
-+    jmethodID bytebuffer_get_id;
-+
- };
- 
- #define OFFSET(x) offsetof(struct JNIAMediaFormatFields, x)
-@@ -137,6 +144,11 @@ static const struct FFJniField jni_amediaformat_mapping[] = {
- 
-         { "android/media/MediaFormat", "toString", "()Ljava/lang/String;", FF_JNI_METHOD, OFFSET(to_string_id), 1 },
- 
-+    { "java/nio/ByteBuffer", NULL, NULL, FF_JNI_CLASS, OFFSET(bytebuffer_class), 1 },
-+        { "java/nio/ByteBuffer", "duplicate", "()Ljava/nio/ByteBuffer;", FF_JNI_METHOD, OFFSET(bytebuffer_duplicate_id), 1 },
-+        { "java/nio/ByteBuffer", "remaining", "()I", FF_JNI_METHOD, OFFSET(bytebuffer_remaining_id), 1 },
-+        { "java/nio/ByteBuffer", "get", "([B)Ljava/nio/ByteBuffer;", FF_JNI_METHOD, OFFSET(bytebuffer_get_id), 1 },
-+
-     { NULL }
- };
- #undef OFFSET
-@@ -973,53 +985,71 @@ fail:
- 
- static int mediaformat_jni_getBuffer(FFAMediaFormat* ctx, const char *name, void** data, size_t *size)
- {
--    int ret = 1;
-+    int ret = 0;
-     FFAMediaFormatJni *format = (FFAMediaFormatJni *)ctx;
-     JNIEnv *env = NULL;
-     jstring key = NULL;
-     jboolean contains_key;
-     jobject result = NULL;
-+    jobject view = NULL;
-+    jobject self = NULL;
-+    jbyteArray bytes = NULL;
-+    jint remaining;
- 
-     av_assert0(format != NULL);
- 
-+    *data = NULL;
-+    *size = 0;
-+
-     JNI_GET_ENV_OR_RETURN(env, format, 0);
- 
-     key = ff_jni_utf_chars_to_jstring(env, name, format);
--    if (!key) {
--        ret = 0;
-+    if (!key)
-         goto fail;
--    }
+@@ -1007,7 +1007,7 @@ static int mediaformat_jni_getBuffer(FFAMediaFormat* ctx, const char *name, void
+     }
  
      contains_key = (*env)->CallBooleanMethod(env, format->object, format->jfields.contains_key_id, key);
 -    if (!contains_key || (ret = ff_jni_exception_check(env, 1, format)) < 0) {
--        ret = 0;
-+    if (ff_jni_exception_check(env, 1, format) < 0 || !contains_key)
++    if (ff_jni_exception_check(env, 1, format) < 0 || !contains_key) {
+         ret = 0;
          goto fail;
--    }
- 
-     result = (*env)->CallObjectMethod(env, format->object, format->jfields.get_bytebuffer_id, key);
--    if ((ret = ff_jni_exception_check(env, 1, format)) < 0) {
--        ret = 0;
-+    if (ff_jni_exception_check(env, 1, format) < 0 || !result)
-         goto fail;
--    }
- 
--    *data = (*env)->GetDirectBufferAddress(env, result);
--    *size = (*env)->GetDirectBufferCapacity(env, result);
-+    // Read through a duplicate so the stored buffer's position stays put.
-+    view = (*env)->CallObjectMethod(env, result, format->jfields.bytebuffer_duplicate_id);
-+    if (ff_jni_exception_check(env, 1, format) < 0 || !view)
-+        goto fail;
- 
--    if (*data && *size) {
--        void *src = *data;
--        *data = av_malloc(*size);
--        if (!*data) {
--            ret = 0;
--            goto fail;
--        }
-+    remaining = (*env)->CallIntMethod(env, view, format->jfields.bytebuffer_remaining_id);
-+    if (ff_jni_exception_check(env, 1, format) < 0 || remaining <= 0)
-+        goto fail;
-+
-+    bytes = (*env)->NewByteArray(env, remaining);
-+    if (ff_jni_exception_check(env, 1, format) < 0 || !bytes)
-+        goto fail;
-+
-+    self = (*env)->CallObjectMethod(env, view, format->jfields.bytebuffer_get_id, bytes);
-+    if (ff_jni_exception_check(env, 1, format) < 0)
-+        goto fail;
-+
-+    *data = av_malloc(remaining);
-+    if (!*data)
-+        goto fail;
- 
--        memcpy(*data, src, *size);
-+    (*env)->GetByteArrayRegion(env, bytes, 0, remaining, *data);
-+    if (ff_jni_exception_check(env, 1, format) < 0) {
-+        av_freep(data);
-+        goto fail;
      }
- 
-+    *size = remaining;
-     ret = 1;
- fail:
-     (*env)->DeleteLocalRef(env, key);
-     (*env)->DeleteLocalRef(env, result);
-+    (*env)->DeleteLocalRef(env, view);
-+    (*env)->DeleteLocalRef(env, self);
-+    (*env)->DeleteLocalRef(env, bytes);
- 
-     return ret;
- }
-@@ -2437,7 +2467,23 @@ static int mediaformat_ndk_getFloat(FFAMediaFormat* ctx, const char *name, float
+@@ -2537,7 +2537,23 @@ static int mediaformat_ndk_getFloat(FFAMediaFormat* ctx, const char *name, float
  static int mediaformat_ndk_getBuffer(FFAMediaFormat* ctx, const char *name, void** data, size_t *size)
  {
      FFAMediaFormatNdk *format = (FFAMediaFormatNdk *)ctx;
@@ -188,7 +78,7 @@ index 6cae0eb6b2..f03e3fccdc 100644
  
  static int mediaformat_ndk_getString(FFAMediaFormat* ctx, const char *name, const char **out)
 diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
-index 2170f33bce..1552491740 100644
+index 2170f33bce..8afcff5434 100644
 --- a/libavcodec/mediacodec_wrapper.h
 +++ b/libavcodec/mediacodec_wrapper.h
 @@ -115,6 +115,12 @@ static inline int ff_AMediaFormat_getFloat(FFAMediaFormat* format, const char *n
@@ -198,14 +88,14 @@ index 2170f33bce..1552491740 100644
 +/**
 + * Copy out the byte buffer stored under name. On success *data is an
 + * av_malloc()ed copy of its remaining bytes, which the caller frees with
-+ * av_free(), and *size their count. Returns 0, leaving *data NULL, when the
-+ * key is missing, the buffer is empty or it cannot be read.
++ * av_free(), and *size their count. Returns 0 when the key is missing or the
++ * buffer cannot be read; *data is NULL then, and for an empty buffer.
 + */
  static inline int ff_AMediaFormat_getBuffer(FFAMediaFormat* format, const char *name, void** data, size_t *size)
  {
      return format->getBuffer(format, name, data, size);
 diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
-index 27cc2097bb..86cc426da8 100644
+index 0bde796dfa..e705a38380 100644
 --- a/libavcodec/mediacodecdec_common.c
 +++ b/libavcodec/mediacodecdec_common.c
 @@ -26,6 +26,7 @@
@@ -373,10 +263,10 @@ index 27cc2097bb..86cc426da8 100644
 +           light->MaxCLL || light->MaxFALL;
 +}
 +
- static int mediacodec_dec_parse_video_format(AVCodecContext *avctx, MediaCodecDecContext *s,
-                                             int output_format_changed)
+ static int mediacodec_dec_parse_video_format(AVCodecContext *avctx, MediaCodecDecContext *s)
  {
-@@ -793,6 +926,25 @@ static int mediacodec_dec_parse_video_format(AVCodecContext *avctx, MediaCodecDe
+     int ret = 0;
+@@ -801,6 +934,25 @@ static int mediacodec_dec_parse_video_format(AVCodecContext *avctx, MediaCodecDe
      if (color_transfer)
          avctx->color_trc = ff_AMediaFormatColorTransfer_to_AVColorTransfer(color_transfer);
  
@@ -403,7 +293,7 @@ index 27cc2097bb..86cc426da8 100644
          "Output crop parameters top=%d bottom=%d left=%d right=%d, "
          "resulting dimensions width=%d height=%d\n",
 diff --git a/libavcodec/mediacodecdec_common.h b/libavcodec/mediacodecdec_common.h
-index ce8b589c57..19c5cd96e6 100644
+index 77f0963c44..ead6cac1f7 100644
 --- a/libavcodec/mediacodecdec_common.h
 +++ b/libavcodec/mediacodecdec_common.h
 @@ -30,6 +30,7 @@
@@ -414,7 +304,7 @@ index ce8b589c57..19c5cd96e6 100644
  #include "libavutil/pixfmt.h"
  #include "libavutil/thread.h"
  
-@@ -83,6 +84,13 @@ typedef struct MediaCodecDecContext {
+@@ -88,6 +89,13 @@ typedef struct MediaCodecDecContext {
      int display_width;
      int display_height;
  

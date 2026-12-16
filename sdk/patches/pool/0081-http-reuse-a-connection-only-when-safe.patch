@@ -2,8 +2,7 @@ From: edde746 <86283021+edde746@users.noreply.github.com>
 Date: Tue, 10 Nov 2026 12:30:00 +0100
 Subject: [PATCH] avformat/http: reuse a connection only when that is safe
 
-The persistent connections of patch 0080 (upstream's, unchanged on
-release/9.1) hand a connection to the next request whenever the reply in
+FFmpeg 9.1's persistent connections hand a connection to the next request whenever the reply in
 progress has at most the short seek size left. test_http_persistent.sh
 shows four ways in which that goes wrong, each with the options mpv
 patch 0241 sets:
@@ -48,14 +47,22 @@ this is upstream; it should go there, and this patch goes when the pin
 has it.
 
 
-Ported to FFmpeg 9.0.3: kept beside 9.0.3's check for a chunk body that
-ends early.
+Ported to FFmpeg 9.1: 9.1 already refuses to send a request on a
+connection to another host (ac064d3975), so a redirect's target is no
+longer asked for the original address; the redirect check here now only
+spares draining a connection that request may not use. 9.1 also rejects a
+malformed status line (e48a073d7e), which turns most chunk framing left on
+the wire into a refused reply rather than file data, but each such seek
+still costs a request, and the bare CRLF before a last chunk still passes
+for an empty header section. The rest is as on 9.0.3, in 9.1's reorganised
+HTTPContext, without 9.0.3's check for a chunk body that ends early, which
+9.1 does not have.
 ---
- libavformat/http.c | 81 ++++++++++++++++++++++++++++++++++++++--------
- 1 file changed, 67 insertions(+), 14 deletions(-)
+ libavformat/http.c | 82 ++++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 68 insertions(+), 14 deletions(-)
 
 diff --git a/libavformat/http.c b/libavformat/http.c
-index 83233911b9..38c876734c 100644
+index 04ed992070..3f519189c2 100644
 --- a/libavformat/http.c
 +++ b/libavformat/http.c
 @@ -58,6 +58,9 @@
@@ -67,16 +74,16 @@ index 83233911b9..38c876734c 100644
 +#define MAX_REUSE_IDLE_US 4000000
  #define HTTP_SINGLE   1
  #define HTTP_MUTLI    2
- #define MAX_DATE_LEN  19
-@@ -158,6 +161,7 @@ typedef struct HTTPContext {
-     int nb_redirects;
-     int64_t sum_latency; /* divide by nb_requests */
-     int64_t max_latency;
+ #define WHITESPACES " \n\t\r"
+@@ -154,6 +157,7 @@ typedef struct HTTPContext {
+     /* Set if the server correctly handles Connection: close and will close
+      * the connection after feeding us the content. */
+     int willclose;
 +    int64_t last_io; /* av_gettime_relative() of the last reply or body data */
-     int max_redirects;
-     uint64_t oc_filesize; /* Complete size (200 Content-Length or Content-Range total) */
-     int end_of_resource; /* The end of an unknown-size resource was reached */
-@@ -1654,7 +1658,10 @@ static int http_read_header(URLContext *h)
+     /* A flag which indicates if the end of chunked encoding has been sent. */
+     int end_chunked_post;
+     /* A flag which indicates we have finished to read POST reply. */
+@@ -1573,7 +1577,10 @@ static int http_read_header(URLContext *h)
      if (s->seekable == -1 && s->is_mediagateway && s->filesize == 2000000000)
          h->is_streamed = 1; /* we can in fact _not_ seek */
  
@@ -88,7 +95,7 @@ index 83233911b9..38c876734c 100644
          s->initial_requests = 0; /* unable to use partial requests */
  
      // add any new cookies into the existing cookie string
-@@ -1870,6 +1877,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
+@@ -1789,6 +1796,7 @@ static int http_connect(URLContext *h, const char *path, const char *local_path,
      int64_t latency = av_gettime();
      err = http_read_header(h);
      latency = av_gettime() - latency;
@@ -96,16 +103,16 @@ index 83233911b9..38c876734c 100644
      if (err < 0)
          goto done;
  
-@@ -1976,6 +1984,8 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
+@@ -1889,6 +1897,8 @@ static int http_buf_read(URLContext *h, uint8_t *buf, int size)
          if (s->off == target_end && target_end < file_end)
              return AVERROR(EAGAIN); /* reached end of content range */
          len = ffurl_read(s->hd, buf, size);
 +        if (len > 0)
 +            s->last_io = av_gettime_relative();
-         /* A chunk body that stops short of its declared size is not a
-          * clean end, even when the resource length is unknown. */
-         if (s->chunksize != UINT64_MAX && s->chunksize > 0 &&
-@@ -2055,6 +2065,44 @@ static int http_end_of_resource(HTTPContext *s, int err)
+         if ((!len || len == AVERROR_EOF) &&
+             (!s->willclose || s->chunksize == UINT64_MAX) && s->off < target_end) {
+             av_log(h, AV_LOG_ERROR,
+@@ -1958,6 +1968,44 @@ static int http_end_of_resource(HTTPContext *s, int err)
  
  static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int force_reconnect);
  
@@ -150,7 +157,7 @@ index 83233911b9..38c876734c 100644
  static int http_read_stream(URLContext *h, uint8_t *buf, int size)
  {
      HTTPContext *s = h->priv_data;
-@@ -2098,7 +2146,7 @@ retry:
+@@ -1996,7 +2044,7 @@ retry:
          else if (read_ret == AVERROR(EAGAIN)) {
              /* send new request for more data on existing connection */
              AVDictionary *options = NULL;
@@ -159,7 +166,7 @@ index 83233911b9..38c876734c 100644
                  ffurl_closep(&s->hd);
              s->initial_requests = 0; /* continue streaming uninterrupted from now on */
              read_ret = http_open_cnx(h, &options, 1);
-@@ -2374,7 +2422,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2227,7 +2275,7 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      uint8_t old_buf[BUFFER_SIZE];
      int old_buf_size, ret;
      AVDictionary *options = NULL;
@@ -168,7 +175,7 @@ index 83233911b9..38c876734c 100644
  
      if (whence == AVSEEK_SIZE)
          return s->filesize == UINT64_MAX ? AVERROR(ENOSYS) : s->filesize;
-@@ -2406,12 +2454,17 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2259,12 +2307,18 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
  
      /* if the location changed (redirect), revert to the original uri */
      if (strcmp(s->uri, s->location)) {
@@ -179,16 +186,17 @@ index 83233911b9..38c876734c 100644
              return AVERROR(ENOMEM);
 -        av_free(s->location);
          s->location = new_uri;
-+        /* The connection is one to the redirect's target. The request for the
-+         * original uri may only go out on it if the redirect is remembered
-+         * and leads there again. */
++        /* The connection is one to the redirect's target, and the request for
++         * the original uri may be for another host, for which
++         * http_open_cnx_internal() drops it. Only drain it when the redirect
++         * is remembered and leads there again. */
 +        cached = redirect_cache_get(s);
 +        same_server = cached && !strcmp(cached, target);
 +        av_free(target);
      }
  
      /* we save the old context in case the seek fails */
-@@ -2421,8 +2474,13 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2274,8 +2328,13 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
      /* try to reuse existing connection for small seeks */
      int short_seek = ffurl_get_short_seek(h);
      uint64_t old_read_pos = old_off + old_buf_size;
@@ -203,7 +211,7 @@ index 83233911b9..38c876734c 100644
      {
          uint64_t remaining = s->range_end - old_read_pos;
          av_assert1(remaining <= short_seek);
-@@ -2430,14 +2488,9 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
+@@ -2283,14 +2342,9 @@ static int64_t http_seek_internal(URLContext *h, int64_t off, int whence, int fo
          /* drain remaining data left on the wire from previous request */
          av_log(h, AV_LOG_DEBUG, "Soft-seeking to offset %"PRIu64" by draining "
                 "%"PRIu64" remaining byte(s)\n", s->off, remaining);
