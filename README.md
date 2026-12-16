@@ -222,7 +222,8 @@ safe: anything missing is rebuilt.
 
 ## License
 
-The scripts here are MIT licensed (`LICENSE`). `pipeline/` is derived from
-[BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds), also MIT
-(`pipeline/LICENSE`). The builds themselves are GPL-3.0, with each library under its
+The scripts here are MIT licensed ([`LICENSE`](LICENSE)). The scripts in
+`pipeline/` are derived from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds)
+and retain their upstream MIT license ([`pipeline/LICENSE`](pipeline/LICENSE)).
+The builds themselves are GPL-3.0, with each library under its
 own license. The SDK is LGPL (see above), with its libraries' licenses in each archive.
