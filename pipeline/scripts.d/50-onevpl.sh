@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://github.com/intel/libvpl.git"
-SCRIPT_COMMIT="d77f9195cf495b937631607333288fd917ae8939"
+SCRIPT_COMMIT="614c133fb0996eb3058af8ad297cbe7c8db01b31"
 
 ffbuild_enabled() {
     [[ $TARGET == *arm64 ]] && return -1
