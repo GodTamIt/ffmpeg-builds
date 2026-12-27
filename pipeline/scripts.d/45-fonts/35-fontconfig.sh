@@ -1,7 +1,7 @@
 #!/bin/bash
 
 SCRIPT_REPO="https://gitlab.freedesktop.org/fontconfig/fontconfig.git"
-SCRIPT_COMMIT="fbe1d59967aabb7b05e785c7a86704a1ece8fa6f"
+SCRIPT_COMMIT="bf88a6f08347bb60d08c13d4d445d5191f8b87fb"
 
 ffbuild_depends() {
     echo base
