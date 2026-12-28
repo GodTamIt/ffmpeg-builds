@@ -10,7 +10,9 @@
 #
 # An update that changes what the SDK builds from (`scripts/ffb.py sdk-inputs`)
 # builds and publishes it too. A failing build keeps its branch, so that version
-# isn't tried again, and opens an issue. Delete the branch to retry it.
+# isn't tried again, and opens an issue. Delete the branch to retry it. A build
+# cancelled, as when GitHub has no runner for a job, says nothing about the version:
+# its branch goes, and the next run tries again.
 
 name: update
 
@@ -131,8 +133,10 @@ jobs:
           git push -q origin "$SHA:refs/heads/main"
           git push -q origin --delete "$BRANCH"
 
+  # always(), or a skipped build-sdk behind merge would skip this too.
   publish:
     needs: [find, merge]
+    if: always() && needs.merge.result == 'success'
     concurrency:
       group: release-publish
       cancel-in-progress: false
@@ -182,9 +186,21 @@ jobs:
           BODY
           )"
 
+  cancelled:
+    needs: [find, build, build-sdk]
+    if: always() && needs.find.outputs.branch && (needs.build.result == 'cancelled' || needs.build-sdk.result == 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ needs.find.outputs.branch }}
+    steps:
+      - run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
+
   failed:
     needs: [find, build, build-sdk]
-    if: always() && (needs.build.result == 'failure' || needs.build-sdk.result == 'failure')
+    if: always() && (needs.build.result == 'failure' || needs.build-sdk.result == 'failure') && needs.build.result != 'cancelled' && needs.build-sdk.result != 'cancelled'
     runs-on: ubuntu-latest
     permissions:
       issues: write
