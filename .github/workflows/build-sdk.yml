@@ -205,7 +205,7 @@ jobs:
         with:
           msystem: ${{ matrix.target == 'windows-arm64' && 'CLANGARM64' || 'UCRT64' }}
           install: zstd tar
-          pacboy: ${{ matrix.target == 'windows-arm64' && 'clang:p' || 'gcc:p' }} python:p pkgconf:p
+          pacboy: ${{ matrix.target == 'windows-arm64' && 'clang:p' || 'gcc:p libatomic:p' }} python:p pkgconf:p
       - if: runner.os == 'Windows'
         shell: msys2 {0}
         env:
