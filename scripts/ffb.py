@@ -283,7 +283,7 @@ def notes() -> None:
         tracked_as = by_script.get(script.relative_to(SCRIPTS).as_posix())
         label = revision if not re.fullmatch(r"[0-9a-f]{40}", revision) else f"`{revision[:12]}`"
         if tracked_as:
-            releases = releases_of(values["REPO"], policies[tracked_as]["tags"])
+            releases = releases_of(repositories(values), policies[tracked_as]["tags"])
             label = next((t for t, (c, _) in releases.items() if revision in (t, c)), label)
         if (name, label) not in rows:
             rows.append((name, label))
@@ -315,7 +315,7 @@ def check_version() -> None:
     cfg = config()
     major_minor = re.escape(".".join(cfg["version"].split(".")[:2]))
     repo = "https://github.com/FFmpeg/FFmpeg.git"
-    releases = releases_of(repo, rf"n({major_minor}(?:\.\d+)?)")
+    releases = releases_of([repo], rf"n({major_minor}(?:\.\d+)?)")
     work = tempfile.mkdtemp()
     git = ["git", "-C", work]
     subprocess.run(["git", "init", "-q", work], check=True)
@@ -333,9 +333,27 @@ def tracked() -> dict:
     return tomllib.loads((ROOT / "updates.toml").read_text())
 
 
-def releases_of(repo: str, pattern: str) -> dict[str, tuple[str, tuple[int, ...]]]:
-    """Every tag of `repo` matching `pattern`, as {tag: (commit, version)}."""
-    refs = subprocess.run(["git", "ls-remote", "--tags", repo], capture_output=True, text=True, check=True).stdout
+def repositories(values: dict[str, str]) -> list[str]:
+    """Where a script's source is: its repository, then its mirror if it names one."""
+    return [values[key] for key in ("REPO", "MIRROR") if key in values]
+
+
+def list_tags(repos: list[str]) -> str:
+    """`git ls-remote --tags` of the first of a repository's mirrors that answers."""
+    for repo in repos:
+        try:
+            return subprocess.run(["git", "ls-remote", "--tags", repo], capture_output=True, text=True, check=True,
+                                  timeout=60).stdout
+        except subprocess.CalledProcessError as error:
+            print(f"==> {repo}: {error.stderr.strip()}", file=sys.stderr)
+        except subprocess.TimeoutExpired:
+            print(f"==> {repo}: no answer in 60 s", file=sys.stderr)
+    raise ConnectionError(f"couldn't list the tags of {', '.join(repos)}")
+
+
+def releases_of(repos: list[str], pattern: str) -> dict[str, tuple[str, tuple[int, ...]]]:
+    """Every tag matching `pattern`, as {tag: (commit, version)}, from the first of `repos` that answers."""
+    refs = list_tags(repos)
     found: dict[str, tuple[str, tuple[int, ...]]] = {}
     for line in refs.splitlines():
         commit, ref = line.split("\t")
@@ -355,12 +373,12 @@ def pin_files(name: str, policy: dict) -> list[Path]:
     return [SCRIPTS / script for script in policy["scripts"]]
 
 
-def pinned(name: str, policy: dict) -> tuple[str, str]:
-    """The (repository, revision) a tracked component is pinned at."""
+def pinned(name: str, policy: dict) -> tuple[list[str], str]:
+    """The (repository and its mirror, revision) a tracked component is pinned at."""
     if name == "ffmpeg":
-        return "https://github.com/FFmpeg/FFmpeg.git", config()["commit"]
+        return ["https://github.com/FFmpeg/FFmpeg.git"], config()["commit"]
     values = dict(re.findall(r'^SCRIPT_([A-Z0-9]+)="(.*)"$', pin_files(name, policy)[0].read_text(), re.M))
-    return values["REPO"], values["COMMIT"]
+    return repositories(values), values["COMMIT"]
 
 
 def pending(names: list[str] | None = None) -> list[dict]:
@@ -370,10 +388,17 @@ def pending(names: list[str] | None = None) -> list[dict]:
     for name, policy in tracked().items():
         if names and name not in names:
             continue
-        repo, revision = pinned(name, policy)
-        releases = releases_of(repo, policy["tags"])
+        repos, revision = pinned(name, policy)
+        try:
+            releases = releases_of(repos, policy["tags"])
+        except ConnectionError as error:
+            if names:
+                die(f"{name}: {error}")
+            # One host's outage mustn't hold up every other component's updates.
+            print(f"::warning::{name} skipped: {error}", file=sys.stderr)
+            continue
         if not releases:
-            die(f"{name}: no tag of {repo} matches {policy['tags']}")
+            die(f"{name}: no tag of {repos[0]} matches {policy['tags']}")
         newest = max(releases, key=lambda tag: releases[tag][1])
         current = next((t for t, (c, _) in releases.items() if revision in (t, c)), None)
         if current and releases[current][1] >= releases[newest][1]:
@@ -381,7 +406,7 @@ def pending(names: list[str] | None = None) -> list[dict]:
             continue
         print(f"==> {name}: {current or revision[:12]} -> {newest}", file=sys.stderr)
         found.append({"name": name, "mode": policy["mode"], "from": current or revision, "to": newest,
-                      "commit": releases[newest][0], "repo": repo})
+                      "commit": releases[newest][0], "repo": repos[0]})
     return found
 
 
@@ -596,7 +621,7 @@ def sdk_stage(target: str, stage: str, deps: str, out: str) -> None:
         if script not in SDK_LICENSES:
             continue
         values = script_values(script)
-        repos = [values["REPO"], *([values["MIRROR"]] if "MIRROR" in values else [])]
+        repos = repositories(values)
         files = SDK_LICENSES[script]
         if isinstance(files, str):
             files = {component_name(script): files}
