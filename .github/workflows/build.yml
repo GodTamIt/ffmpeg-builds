@@ -71,7 +71,7 @@ jobs:
           password: ${{ github.token }}
       - name: Restore source downloads
         if: runner.os == 'Linux'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: pipeline/.cache/downloads
           key: downloads-${{ hashFiles('pipeline/scripts.d/**') }}
